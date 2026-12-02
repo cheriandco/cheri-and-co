@@ -1306,3 +1306,22 @@ describe("customer identity conflicts are one answer in every path (the database
     expect(await liveDuplicateReport()).toEqual({ groups: [], possiblePhoneMatches: [] });
   });
 });
+
+describe("demo actions stay out of a live organisation", () => {
+  it("a demo action is refused, Reset demo does nothing, and the reset route answers 404", async () => {
+    const { commitDemoOp, resetDemo } = await import("@/services/store");
+    await expect(commitDemoOp({ k: "dm", n: "aaaaaaaaaaaa", at: "2026-12-03T00:00:00.000Z", id: "d1", st: "won" })).rejects.toThrow(/not connected/);
+    expect(await resetDemo()).toBe(false);
+    const { POST } = await import("@/app/api/demo/reset/route");
+    const res = await POST(new Request("https://app.example/api/demo/reset", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+    expect(res.status).toBe(404);
+  });
+  it("tasks and approvals still go to the database, never to a demo cookie", async () => {
+    h.calls.length = 0; h.rpcCalls.length = 0;
+    await createTask({ title: "Live task", due: "d", priority: "low", assignee: "x" });
+    expect(h.calls.some((c) => c.table === "tasks" && c.op === "insert")).toBe(true);
+    h.rpcResult = { data: { id: "a1", title: "Reply to Meera", type: "Instagram reply", generated_by: "b2c", status: "approved", preview: "Hi", meta: null, created_at: new Date().toISOString() }, error: null };
+    await decideApproval("a1", "approve", "u1");
+    expect(h.rpcCalls.some((c) => c.fn === "decide_approval")).toBe(true);
+  });
+});

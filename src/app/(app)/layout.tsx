@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { AppShell } from "@/components/shell";
 import { authRequired } from "@/lib/auth/mode";
 import { getAuthUser } from "@/lib/auth/session";
+import { isLiveOrg } from "@/lib/auth/access";
 import { getCurrentUser, getNotifications, getSearchIndex, getApprovals } from "@/services";
 import { signOutAction } from "@/app/login/actions";
 
@@ -28,12 +29,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       );
     }
   }
-  const [user, notifications, searchIndex, approvals] = await Promise.all([
-    getCurrentUser(), getNotifications(), getSearchIndex(), getApprovals(),
+  const [user, notifications, searchIndex, approvals, live] = await Promise.all([
+    getCurrentUser(), getNotifications(), getSearchIndex(), getApprovals(), isLiveOrg(),
   ]);
   const pending = approvals.filter((a) => a.status === "pending").length;
   return (
-    <AppShell user={user} notifications={notifications} searchIndex={searchIndex} pending={pending} canSignOut={required}>
+    <AppShell user={user} notifications={notifications} searchIndex={searchIndex} pending={pending} canSignOut={required} canResetDemo={!live}>
       {children}
     </AppShell>
   );

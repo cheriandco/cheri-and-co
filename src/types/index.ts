@@ -25,6 +25,8 @@ export interface Kpi {
   label: string;
   value: number;
   change: number; // percent vs previous period
+  /** The previous-period value behind `change` (sample KPIs only). The range selector scales it together with `value`. */
+  prior?: number;
   comparison: string;
   spark: number[];
   href: string;

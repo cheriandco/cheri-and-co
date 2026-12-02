@@ -3,7 +3,7 @@
 import * as m from "@/mocks/data";
 import { authRequired } from "@/lib/auth/mode";
 import { ROLE_LABEL } from "@/lib/auth/roles";
-import { isLiveOrg } from "@/lib/auth/access";
+import { ConflictError, ServiceUnavailableError, isLiveOrg } from "@/lib/auth/access";
 import { getAuthUser } from "@/lib/auth/session";
 import { CONTENT_SAMPLE_NOTE, contentPacks, contentProducts } from "@/mocks/content-samples";
 import { findProhibitedClaims } from "@/lib/content-agent/claims";
@@ -12,7 +12,7 @@ import { runContentAgentFromParts } from "@/lib/content-agent/ai";
 import { LIVE_CONTENT_NOTE, liveContentProducts } from "@/lib/content-agent/live-source";
 import { aiPartsAllowed } from "./content-ai";
 import { DISCOVERY_NOTE, discoveryCandidates, type DiscoveryCandidate } from "@/mocks/agent-samples";
-import { amazonActionFor, buildSuggestions, followUpEmail, scoreCandidate, suggestedReplyFor, temperatureFor, type Suggestion } from "@/lib/agent-logic";
+import { amazonActionFor, buildSuggestions, scoreCandidate, temperatureFor, type Suggestion } from "@/lib/agent-logic";
 import { AGENT_NAMES, STAGE_LABELS } from "@/lib/agents";
 import { renderDraft } from "@/lib/content-agent/render";
 import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
@@ -26,7 +26,8 @@ import { leadSource, pendingFollowUps } from "./b2b-lead-view";
 import type { ActivityInput } from "@/lib/b2b-activities";
 import { liveHandoffsForCustomer, liveHandoffSummary } from "./b2b-handoff";
 import { liveLeadActivities, liveRecordActivity, recentActivityCount, type TimelineEntry } from "./b2b-activities";
-import { readStore, writableStore, type Store } from "./store";
+import { commitDemoOp, readStore, writableStore, type CommitResult, type Store } from "./store";
+import { newOpId, type DemoOp } from "@/lib/demo-ops";
 import { getAmazonSummary } from "./amazon-summary";
 import { amazonHeadline, type AmazonSummary } from "@/lib/amazon/summary";
 import { getB2cEnquirySummary } from "./b2c-summary";
@@ -34,6 +35,8 @@ import { getOverdueTaskCount } from "./task-signals";
 import { b2cRecommendations, mergeRecommendations, operationalRecommendations } from "@/lib/orchestrator-recs";
 import { b2cReportSection, liveKpis, operationsReportSection, type OverviewInput } from "@/lib/live-overview";
 import { isHotLead, isPendingTask } from "@/lib/task-rules";
+import { isOverdue } from "@/lib/overdue";
+import { rangeKpis } from "@/lib/dashboard-range";
 import { b2cEnquiryHeadline, type B2cEnquirySummary } from "@/lib/b2c-summary";
 import type { Product, Order, OrderStatus,
   Activity, AgentKey, Approval, AuditEntry, Conversation, Customer, DashboardSummary, Deal, PipelineStage,
@@ -45,13 +48,18 @@ import { addDays, isoDate, renderPostForApproval, sampleMetricsFor, toView } fro
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
+const nowIso = () => new Date().toISOString();
+/** A demo action that could not be stored: the signed demo cookie is full. Everything else a demo action can refuse is a normal result. */
+function demoStateProblem(r: Extract<CommitResult, { ok: false }>): never {
+  if (r.reason === "demo_unavailable") throw new ServiceUnavailableError("Demo changes are unavailable because the demo is not configured on this server.");
+  if (r.reason === "demo_full") throw new ConflictError("This demo session has reached its limit. Use Reset demo to start again.");
+  throw new ConflictError("That change could not be saved in the demo (it contains characters the demo cannot store).");
+}
+
 /** Sample records belong to the demo only. A live organisation gets `empty` instead, so sample and real data never mix. */
 async function sampleOr<T>(empty: T, real: () => T | Promise<T>): Promise<T> {
   return (await isLiveOrg()) ? empty : real();
 }
-
-const RANGE_FACTOR: Record<string, number> = { today: 0.14, "7d": 1, "30d": 4.1, "90d": 11.5, custom: 1 };
-const SCALED = new Set(["b2c", "b2b", "opp", "content"]);
 
 /** The counts the live KPI row and the live reports share. Every read is read-only and failure-tolerant: a figure that cannot be read is null, never 0. */
 async function liveOverviewInput(store: Store): Promise<OverviewInput> {
@@ -73,12 +81,8 @@ export async function getDashboardSummary(range = "7d"): Promise<DashboardSummar
       tasks: store.tasks.filter(isPendingTask).slice(0, 4),
     };
   }
-  const f = RANGE_FACTOR[range] ?? 1;
   return {
-    kpis: m.kpis.map((k) =>
-      k.id === "appr" ? { ...k, value: store.approvals.filter((a) => a.status === "pending").length }
-      : SCALED.has(k.id) ? { ...k, value: Math.max(1, Math.round(k.value * f)) }
-      : k),
+    kpis: rangeKpis(m.kpis.map((k) => k.id === "appr" ? { ...k, value: store.approvals.filter((a) => a.status === "pending").length } : k), range),
     funnel: m.funnel,
     trend: m.trend,
     agents: m.agents,
@@ -124,18 +128,21 @@ export async function getAmazon() {
 export async function getTasks(): Promise<Task[]> { await tick(); return (await readStore()).tasks; }
 export async function createTask(input: Pick<Task, "title" | "due" | "priority" | "assignee">, from?: Pick<Task, "source" | "href">, opts?: WriteOptions): Promise<Task> {
   if (await isLiveOrg()) return liveCreateTask(input, from, opts);
-  const t: Task = { id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`, source: "Manual", status: "open", href: "/tasks", ...input, ...from };
-  const s = await writableStore();
-  s.tasks.unshift(t);
-  logActivity(s, { actor: "Anika", text: `Created task: ${t.title}`, agent: "crm" });
-  return t;
+  const op: DemoOp = {
+    k: "tc", n: newOpId(), at: nowIso(), ti: input.title.slice(0, 200), du: (input.due || "Unscheduled").slice(0, 60), pr: input.priority,
+    as: (input.assignee || "Anika").slice(0, 60), so: (from?.source ?? "Manual").slice(0, 60), hr: from?.href ?? "/tasks",
+  };
+  const r = await commitDemoOp(op); // recorded in the visitor's signed cookie; the same pending task is never created twice
+  if (!r.ok) return demoStateProblem(r);
+  return r.task!;
 }
 export async function updateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">>): Promise<Task | null> {
   if (await isLiveOrg()) return liveUpdateTask(id, patch);
-  const t = (await writableStore()).tasks.find((x) => x.id === id);
-  if (!t) return null;
-  Object.assign(t, patch);
-  return t;
+  if (patch.status === undefined && patch.due === undefined && patch.assignee === undefined) return (await readStore()).tasks.find((x) => x.id === id) ?? null;
+  const op: DemoOp = { k: "tu", n: newOpId(), at: nowIso(), id, ...(patch.status !== undefined ? { st: patch.status } : {}), ...(patch.due !== undefined ? { du: patch.due } : {}), ...(patch.assignee !== undefined ? { as: patch.assignee } : {}) };
+  const r = await commitDemoOp(op);
+  if (!r.ok) return r.reason === "not_found" ? null : demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  return r.task ?? null;
 }
 
 export async function getApprovals(): Promise<Approval[]> { await tick(); return (await readStore()).approvals; }
@@ -154,20 +161,17 @@ export async function decideApproval(
   edits?: { title?: string; preview?: string },
 ): Promise<DecisionResult> {
   if (await isLiveOrg()) return liveDecideApproval(id, action, note, edits); // actor = the signed-in user, set by the database
-  const store = await writableStore();
-  const a = store.approvals.find((x) => x.id === id);
-  if (!a) return { ok: false, reason: "not_found" };
-  if (a.status !== "pending") return { ok: false, reason: "not_pending" };
-  if (action === "approve" && (a.meta?.kind === "content_draft" || a.meta?.kind === "b2b_followup" || a.meta?.kind === "b2c_followup" || a.meta?.kind === "b2c_reply")) {
-    const violations = findProhibitedClaims(a.preview, a.meta.allowedClaims);
-    if (violations.length) return { ok: false, reason: "prohibited_claims", detail: violations.map((v) => `${v.label}: "${v.match}"`) };
-  }
-  if (action === "approve") a.status = "approved";
-  if (action === "reject") a.status = "rejected";
-  if (action === "edit") Object.assign(a, edits);
-  store.audit.push({ id: `au${Date.now()}`, approvalId: id, action, actor, at: new Date().toISOString(), note });
-  logActivity(store, { actor, text: `${action === "approve" ? "Approved (demo)" : action === "reject" ? "Rejected (demo)" : "Edited"}: ${a.title}`, agent: a.generatedBy });
-  return { ok: true, approval: a };
+  const op: DemoOp = {
+    k: "ad", n: newOpId(), at: nowIso(), id, ac: action, // the decision is attributed to the sample founder: the signed-in user's identity never goes into the demo cookie
+    ...(note ? { nt: note.slice(0, 500) } : {}),
+    ...(action === "edit" && edits?.title ? { ti: edits.title } : {}),
+    ...(action === "edit" && edits?.preview ? { pv: edits.preview } : {}),
+  };
+  const r = await commitDemoOp(op); // a repeated decision is a success that changes nothing; a conflicting one is "not_pending"
+  if (r.ok) return { ok: true, approval: r.approval! };
+  if (r.reason === "not_found" || r.reason === "not_pending") return { ok: false, reason: r.reason };
+  if (r.reason === "prohibited_claims") return { ok: false, reason: "prohibited_claims", detail: r.detail };
+  return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
 }
 
 /** The records the content agent can draft from. Demo: the built-in SAMPLE records. Live organisation: its own catalogue (no packs yet). */
@@ -309,14 +313,9 @@ export async function moveDeal(id: string, stage: PipelineStage, opts: { lostRea
     if (moved && before !== null && before !== stage) await createStageFollowUp(id, stage);
     return moved;
   }
-  const d = (await writableStore()).deals.find((x) => x.id === id);
-  if (!d) return null;
-  d.stage = stage;
-  d.updated = "just now";
-  logActivity(await writableStore(), { actor: "Anika", text: `Moved ${d.business} to ${stage}`, agent: "crm", ref: d.retailerId });
-  const r = (await writableStore()).retailers.find((x) => x.id === d.retailerId);
-  if (r) { r.stage = stage; r.lastActivity = "just now"; }
-  return d;
+  const r = await commitDemoOp({ k: "dm", n: newOpId(), at: nowIso(), id, st: stage });
+  if (!r.ok) return r.reason === "not_found" ? null : demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  return r.deal ?? null;
 }
 
 /** A lead's sales activity history, newest first (live organisations only; null in demo mode or when the lead is not found). `includeStages` merges the stage changes,
@@ -345,6 +344,7 @@ export async function getReports(): Promise<ReportSection[]> {
     return [await liveSalesReport(), b2cReportSection(overview.enquiries), operationsReportSection(overview)];
   }
   await tick();
+  const overdueSample = (await readStore()).tasks.filter((t) => isPendingTask(t) && isOverdue(t.dueAt)).length; // the same rule and the same tasks the Tasks page shows
   const s = (label: string, seriesTitle: string, vals: number[], metrics: ReportSection["metrics"]): ReportSection => ({
     id: label.toLowerCase().replace(/[^a-z]+/g, "-"),
     label,
@@ -356,10 +356,10 @@ export async function getReports(): Promise<ReportSection[]> {
     s("Sales", "Revenue by week (₹ thousand)", [182, 204, 198, 236, 251, 289], [{ label: "Revenue", value: "₹12.6L", change: 14.2 }, { label: "Orders", value: "1,184", change: 9.8 }, { label: "AOV", value: "₹1,064", change: 3.9 }]),
     s("B2C", "Enquiries by week", [310, 342, 365, 401, 429, 482], [{ label: "Enquiries", value: "482", change: 12.4 }, { label: "AI resolved", value: "78%", change: 4.1 }, { label: "Avg reply", value: "38s", change: -22 }]),
     s("B2B", "New retailer leads by week", [9, 11, 8, 14, 12, 17], [{ label: "Leads", value: "67", change: 8.1 }, { label: "Qualified", value: "42", change: 11.0 }, { label: "Won", value: "11", change: 22.2 }]),
-    s("Content", "Assets produced by week", [14, 18, 21, 25, 29, 34], [{ label: "Generated", value: "126", change: 31.2 }, { label: "Approval rate", value: "86%", change: 2.4 }, { label: "Avg engagement", value: "6.4%", change: 0.8 }]),
+    s("Content", "Assets produced by week", [14, 18, 21, 25, 29, 34], [{ label: "Generated", value: "126", change: 31.3 }, { label: "Approval rate", value: "86%", change: 2.4 }, { label: "Avg engagement", value: "6.4%", change: 0.8 }]),
     s("Amazon", "Opportunity score (avg)", [58, 60, 63, 61, 66, 69], [{ label: "Opportunities", value: "18", change: -5.3 }, { label: "Avg score", value: "69", change: 4.5 }, { label: "Price gaps", value: "3", change: 0 }]),
     s("AI Agents", "Agent actions by week", [610, 702, 744, 801, 866, 940], [{ label: "Actions", value: "4,663", change: 15.3 }, { label: "Needs human", value: "9%", change: -1.2 }, { label: "Errors", value: "0.4%", change: -0.3 }]),
-    s("Operations", "Tasks completed by week", [21, 26, 24, 33, 31, 38], [{ label: "Tasks done", value: "173", change: 7.6 }, { label: "Overdue", value: "4", change: -2 }, { label: "Avg time to close", value: "1.4d", change: -9.1 }]),
+    s("Operations", "Tasks completed by week", [21, 26, 24, 33, 31, 38], [{ label: "Tasks done", value: "173", change: 7.6 }, { label: "Overdue", value: String(overdueSample), change: 0 }, { label: "Avg time to close", value: "1.4d", change: -9.1 }]),
   ];
 }
 
@@ -395,6 +395,15 @@ export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<
     if (r.ok) return r;
     return { ok: false, reason: r.reason, error: r.detail?.length ? `${r.error} ${r.detail.join("; ")}` : r.error };
   }
+  if (agent !== "amazon") {
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(ref)) return { ok: false, reason: "not_found", error: "Record not found." };
+    const r = await commitDemoOp({ k: "qa", n: newOpId(), at: nowIso(), ag: agent, rf: ref }); // B2C and B2B drafts are recorded in the visitor's signed cookie
+    if (r.ok) return { ok: true, approval: r.approval! };
+    if (r.reason === "already_queued") return { ok: false, reason: "already_queued", error: "This is already waiting in Approvals." };
+    if (r.reason === "not_found") return { ok: false, reason: "not_found", error: "Record not found." };
+    return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  }
+  // Amazon keeps its existing per-instance demo behaviour (it is parked and deliberately untouched).
   const s = await writableStore();
   const key = `${agent}:${ref}`;
   const prior = s.links[key] ? s.approvals.find((a) => a.id === s.links[key]) : undefined;
@@ -402,13 +411,7 @@ export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<
 
   let draft: Pick<Approval, "type" | "title" | "preview"> | null = null;
   let log = "";
-  if (agent === "b2c") {
-    const c = m.conversations.find((x) => x.id === ref);
-    if (c) { draft = { type: "Instagram reply", title: `SAMPLE · Reply to ${c.customer}`, preview: suggestedReplyFor(c) }; log = `Drafted a reply to ${c.customer} (simulated, not sent)`; }
-  } else if (agent === "b2b") {
-    const r = s.retailers.find((x) => x.id === ref);
-    if (r) { draft = { type: "B2B outreach", title: `SAMPLE · Follow-up email — ${r.business}`, preview: followUpEmail(r) }; log = `Drafted a follow-up email for ${r.business} (simulated, not sent)`; }
-  } else {
+  {
     const row = m.amazonRows.find((x) => x.id === ref);
     if (row) { draft = amazonActionFor(row); log = `Proposed: ${row.recommendation} (simulated, nothing changed on Amazon)`; }
   }
@@ -417,7 +420,7 @@ export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<
   const approval: Approval = { id: `a-${crypto.randomUUID().slice(0, 8)}`, ...draft, generatedBy: agent, created: "just now", status: "pending", tone: "rose" };
   s.approvals.unshift(approval);
   s.links[key] = approval.id;
-  logActivity(s, { actor: AGENT_NAMES[agent], text: log, agent, ref: agent === "b2b" ? ref : undefined });
+  logActivity(s, { actor: AGENT_NAMES[agent], text: log, agent });
   return { ok: true, approval };
 }
 
@@ -462,20 +465,12 @@ export async function addDiscoveredRetailer(id: string): Promise<AddLeadResult> 
   if (await isLiveOrg()) return { ok: false, reason: "not_found", error: "Discovery candidates are sample data and are not available to a live organisation." };
   const c = discoveryCandidates.find((x) => x.id === id);
   if (!c) return { ok: false, reason: "not_found", error: "Candidate not found." };
-  const s = await writableStore();
-  if (s.retailers.some((r) => r.id === `r-${c.id}`)) return { ok: false, reason: "exists", error: "Already added to your leads." };
-  const { score } = scoreCandidate(c.signals);
-  const stage = score >= 75 ? "qualified" : "new";
-  const retailer: Retailer = {
-    id: `r-${c.id}`, business: c.business, location: c.location, category: c.category, score, temperature: temperatureFor(score),
-    status: stage === "qualified" ? "Qualified" : "New", lastActivity: "just now", contact: c.contact, email: "Not collected (sample)", phone: "Not collected (sample)",
-    instagram: c.instagram || "Not found", website: c.website || "Not found", mapsUrl: "https://maps.google.com",
-    qualification: "Added from the SAMPLE discovery list. Fit score comes from the rule-based factors shown on this page.", stage,
-  };
-  s.retailers.unshift(retailer);
-  s.deals.unshift({ id: `d-${retailer.id}`, retailerId: retailer.id, business: retailer.business, location: retailer.location, stage, score, owner: "Anika", updated: "just now" });
-  logActivity(s, { actor: AGENT_NAMES.b2b, text: `Qualified ${retailer.business} (score ${score}) from the sample discovery list`, agent: "b2b", ref: retailer.id });
-  return { ok: true, retailer };
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return { ok: false, reason: "not_found", error: "Candidate not found." };
+  const r = await commitDemoOp({ k: "dr", n: newOpId(), at: nowIso(), id });
+  if (r.ok) return { ok: true, retailer: r.retailer! };
+  if (r.reason === "exists") return { ok: false, reason: "exists", error: "Already added to your leads." };
+  if (r.reason === "not_found") return { ok: false, reason: "not_found", error: "Candidate not found." };
+  return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
 }
 
 /* ---------- CRM & Sales Ops + Orchestrator ---------- */

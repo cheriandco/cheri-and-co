@@ -106,7 +106,7 @@ export function liveFollowUpDraft(r: Pick<Retailer, "stage" | "business" | "temp
 export function suggestedReplyFor(c: Conversation): string {
   const ai = [...c.messages].reverse().find((m) => m.from === "ai");
   const text = ai?.text.replace(/^Draft ready:\s*/i, "").replace(/^[“"]|[”"]$/g, "").trim();
-  return text || `Hi ${c.customer.split(" ")[0]}, thank you for your message about ${c.product}. [Details to be supplied by the client.]`;
+  return text || `Hi ${c.customer.split(" ")[0]}, thank you for your message about ${c.product}. (Add the product details before sending.)`;
 }
 
 /* ---------- Amazon ---------- */

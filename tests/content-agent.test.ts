@@ -340,7 +340,9 @@ describe("approval workflow", () => {
     const sub = await submitContentDraft(input());
     if (!sub.ok) throw new Error("submit failed");
     await decideApproval(sub.approval.id, "approve", "tester");
-    for (const action of ["approve", "reject", "edit"] as const)
+    // Repeating the same decision is idempotent (a success that records nothing); a different decision or an edit after it is refused.
+    expect(await decideApproval(sub.approval.id, "approve", "tester")).toMatchObject({ ok: true, approval: { status: "approved" } });
+    for (const action of ["reject", "edit"] as const)
       expect(await decideApproval(sub.approval.id, action, "tester", undefined, { title: "x" })).toMatchObject({ ok: false, reason: "not_pending" });
     expect(store.audit).toHaveLength(1);
     expect(await decideApproval("missing", "approve", "tester")).toMatchObject({ ok: false, reason: "not_found" });

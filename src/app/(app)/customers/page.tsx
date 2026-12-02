@@ -52,6 +52,11 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
           {view.query ? `${view.total} of ${rows.length} customers match "${view.query}"` : `${rows.length} customers`}
           {view.pages > 1 && ` · page ${view.page} of ${view.pages}`}
         </p>
+        {!live && !view.query && (
+          <p className="muted" style={{ margin: "4px 22px 0", fontSize: 12.5 }} data-testid="demo-aggregate-note">
+            Demo: these {rows.length} sample records are an illustration. The customer total on the dashboard is a demo aggregate and is not a list you can open.
+          </p>
+        )}
         <CustomerTable rows={view.rows} />
         {view.pages > 1 && (
           <div className="row" style={{ gap: 12, padding: "14px 22px 20px" }}>

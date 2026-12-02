@@ -1,5 +1,6 @@
 /** Mock data layer. All sample data lives here — components never import it
  *  directly; they go through src/services. */
+import { demoDue } from "@/lib/demo-dates";
 import type {
   Activity, Agent, AmazonCompetitor, AmazonListing, AmazonPricing, AmazonReview, AmazonRow,
   Approval, AppNotification, BrandRule, ContentItem, Conversation, Customer, Deal, FunnelStage,
@@ -18,11 +19,11 @@ export const agents: Agent[] = [
 
 const spark = (...n: number[]) => n;
 export const kpis: Kpi[] = [
-  { id: "b2c", label: "B2C Enquiries", value: 482, change: 12.4, comparison: "vs 429 prior period", spark: spark(32, 38, 35, 44, 41, 52, 58, 61), href: "/b2c" },
-  { id: "b2b", label: "B2B Leads", value: 67, change: 8.1, comparison: "vs 62 prior period", spark: spark(4, 6, 5, 8, 7, 9, 8, 11), href: "/b2b" },
-  { id: "opp", label: "Product Opportunities", value: 18, change: -5.3, comparison: "vs 19 prior period", spark: spark(6, 5, 7, 6, 5, 6, 4, 5), href: "/amazon" },
-  { id: "content", label: "Content Generated", value: 126, change: 31.2, comparison: "vs 96 prior period", spark: spark(8, 10, 12, 11, 16, 19, 22, 28), href: "/content" },
-  { id: "cust", label: "Total Customers", value: 3284, change: 4.6, comparison: "vs 3,139 prior period", spark: spark(2900, 2960, 3010, 3070, 3120, 3190, 3240, 3284), href: "/customers" },
+  { id: "b2c", label: "B2C Enquiries", value: 482, change: 12.4, prior: 429, comparison: "vs 429 prior period", spark: spark(32, 38, 35, 44, 41, 52, 58, 61), href: "/b2c" },
+  { id: "b2b", label: "B2B Leads", value: 67, change: 8.1, prior: 62, comparison: "vs 62 prior period", spark: spark(4, 6, 5, 8, 7, 9, 8, 11), href: "/b2b" },
+  { id: "opp", label: "Product Opportunities", value: 18, change: -5.3, prior: 19, comparison: "vs 19 prior period", spark: spark(6, 5, 7, 6, 5, 6, 4, 5), href: "/amazon" },
+  { id: "content", label: "Content Generated", value: 126, change: 31.3, prior: 96, comparison: "vs 96 prior period", spark: spark(8, 10, 12, 11, 16, 19, 22, 28), href: "/content" },
+  { id: "cust", label: "Total Customers", value: 3284, change: 4.6, prior: 3139, comparison: "vs 3,139 prior period", spark: spark(2900, 2960, 3010, 3070, 3120, 3190, 3240, 3284), href: "/customers" },
   { id: "appr", label: "Pending Approvals", value: 9, change: 2, comparison: "3 older than 24h", spark: spark(4, 6, 5, 8, 7, 11, 8, 9), href: "/approvals" },
 ];
 
@@ -68,13 +69,15 @@ export const enquiries: Enquiry[] = [
   { id: "e5", customerId: "c5", customer: "Sana Khan", handle: "@sanakhan.edit", message: "Where can I buy this ring — Amazon or Flipkart?", time: "2 hr ago", status: "resolved", product: "Celeste Cocktail Ring", handler: "AI" },
 ];
 
-export const conversations: Conversation[] = enquiries.map((e) => ({
-  ...e,
-  messages: [
-    { id: `${e.id}-m1`, from: "customer", text: e.message, time: e.time },
-    { id: `${e.id}-m2`, from: e.handler === "Human" ? "human" : "ai", text: e.status === "new" ? "Draft ready: “Yes — Aurelia is available in the gold-tone and rose gold-tone finishes. I’ll send you the link.”" : "Thank you for reaching out! Here are the details and a link to purchase.", time: "just now" },
-  ],
-}));
+/** A reply appears in a thread only when someone or something actually sent it. A new enquiry has a draft that is clearly not sent; an enquiry that needs a person
+ *  has no reply yet; only the ones the AI answered show an AI message. Nothing here is attributed to the team unless the team sent it. */
+export const conversations: Conversation[] = enquiries.map((e) => {
+  const reply: Conversation["messages"] =
+    e.status === "new" ? [{ id: `${e.id}-m2`, from: "ai", text: "Draft ready (not sent): “Yes — Aurelia is available in the gold-tone and rose gold-tone finishes. I’ll send you the link.”", time: "draft" }]
+    : e.status === "needs_human" ? []
+    : [{ id: `${e.id}-m2`, from: "ai", text: "Thanks for your message! (SAMPLE AI reply. The demo does not include real product details or links.)", time: "sample" }];
+  return { ...e, messages: [{ id: `${e.id}-m1`, from: "customer", text: e.message, time: e.time }, ...reply] };
+});
 
 export const retailers: Retailer[] = [
   { id: "r1", business: "Mira Boutique", location: "Jaipur, Rajasthan", category: "Fashion boutique", score: 86, temperature: "HOT", status: "Qualified", lastActivity: "11 min ago", contact: "Mira Agarwal", email: "hello@miraboutique.example", phone: "+91 98290 12345", instagram: "@mira.boutique", website: "miraboutique.example", mapsUrl: "https://maps.google.com", qualification: "Stocks 3 competing brands; 4 stores", stage: "qualified" },
@@ -112,7 +115,7 @@ export const contentItems: ContentItem[] = [
 
 export const approvals: Approval[] = [
   { id: "a1", title: "SAMPLE · Aurelia — Diwali Edit Reel", type: "Content", generatedBy: "content", created: "26 min ago", status: "pending", preview: "15s reel · warm studio light · soft gold flare transitions. Caption: “Layer in light this Diwali ✨”", tone: "rose" },
-  { id: "a2", title: "SAMPLE · Reply to Priya Sharma", type: "Instagram reply", generatedBy: "b2c", created: "5 min ago", status: "pending", preview: "“Thanks for asking! [Product details and order link to be supplied by the client.]” (SAMPLE draft)", tone: "blush" },
+  { id: "a2", title: "SAMPLE · Reply to Priya Sharma", type: "Instagram reply", generatedBy: "b2c", created: "5 min ago", status: "pending", preview: "“Thanks for asking! The team will add the product details and the order link before anything is sent.” (SAMPLE draft)", tone: "blush" },
   { id: "a3", title: "SAMPLE · Intro email — Mira Boutique", type: "B2B outreach", generatedBy: "b2b", created: "1 hr ago", status: "pending", preview: "Subject: Wholesale partnership with Cheri & Co. — 4 stores, curated festive range…", tone: "sand" },
   { id: "a4", title: "SAMPLE · Aurelia A+ title rewrite", type: "Amazon listing", generatedBy: "amazon", created: "3 hr ago", status: "pending", preview: "“Cheri & Co. Aurelia Layered Necklace for Women — [material and features to be supplied by the client]” (SAMPLE draft)", tone: "pearl" },
   { id: "a5", title: "SAMPLE · Reduce Moonlit Anklet to ₹599", type: "Pricing change", generatedBy: "crm", created: "Yesterday", status: "pending", preview: "Market low ₹579, ours ₹649. Predicted +18% conversion, margin stays above 42%.", tone: "sage" },
@@ -153,13 +156,15 @@ export const amazonListings: AmazonListing[] = [
   { id: "al4", product: "Rani Bridal Set", asin: "—", titleScore: 0, imageScore: 0, status: "draft" },
 ];
 
-export const tasks: Task[] = [
-  { id: "t1", title: "Follow up with Mira Boutique on wholesale catalogue", source: "B2B Lead Agent", due: "Today, 4:00 PM", priority: "high", assignee: "Anika", status: "open", href: "/retailers/r1" },
-  { id: "t2", title: "Reply to Riya Kapoor — bridal bulk discount", source: "B2C Sales Agent", due: "Today, 6:00 PM", priority: "high", assignee: "Anika", status: "open", href: "/customers/c3" },
-  { id: "t3", title: "Review Diwali reel before scheduling", source: "Content & Marketing Agent", due: "Tomorrow", priority: "medium", assignee: "Anika", status: "open", href: "/approvals" },
-  { id: "t4", title: "Send sample box to Ember & Ivory", source: "CRM & Sales Operations Agent", due: "09 Oct", priority: "medium", assignee: "Dev", status: "open", href: "/retailers/r6" },
-  { id: "t5", title: "Confirm Moonlit Anklet price change", source: "Amazon Intelligence Agent", due: "10 Oct", priority: "low", assignee: "Anika", status: "open", href: "/amazon" },
+/** Due dates are "days from today" so the sample never goes stale. One task is due yesterday so the overdue indicator can be seen; none of the others is overdue. */
+export const sampleTasks = (now: Date = new Date()): Task[] => [
+  { id: "t1", title: "Follow up with Mira Boutique on wholesale catalogue", source: "B2B Lead Agent", ...demoDue(now, 0, { label: "4:00 PM", hourUtc: 10 }), priority: "high", assignee: "Anika", status: "open", href: "/retailers/r1" },
+  { id: "t2", title: "Reply to Riya Kapoor — bridal bulk discount", source: "B2C Sales Agent", ...demoDue(now, 0, { label: "6:00 PM", hourUtc: 12 }), priority: "high", assignee: "Anika", status: "open", href: "/customers/c3" },
+  { id: "t3", title: "Review Diwali reel before scheduling", source: "Content & Marketing Agent", ...demoDue(now, 1), priority: "medium", assignee: "Anika", status: "open", href: "/approvals" },
+  { id: "t4", title: "Send sample box to Ember & Ivory", source: "CRM & Sales Operations Agent", ...demoDue(now, -1), priority: "medium", assignee: "Dev", status: "open", href: "/retailers/r6" },
+  { id: "t5", title: "Confirm Moonlit Anklet price change", source: "Amazon Intelligence Agent", ...demoDue(now, 3), priority: "low", assignee: "Anika", status: "open", href: "/amazon" },
 ];
+export const tasks: Task[] = sampleTasks();
 
 export const activities: Activity[] = [
   { id: "ac-1", at: "Today, 10:42", actor: "B2C Sales Agent", text: "Drafted reply about gold-tone availability" },
