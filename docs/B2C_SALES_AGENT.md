@@ -1,7 +1,7 @@
 # B2C Sales Agent: enquiries, replies and follow-ups (Milestone 3, backend)
 
-Status: **implemented and tested locally; the database migration is NOT applied.** Until the owner applies
-`supabase/migrations/20261114000000_b2c_enquiries.sql`, every enquiry endpoint answers **503 "not set up yet"**. No UI was built (a separate design resource owns that).
+Status: **FROZEN (final B2C round). Implemented and tested locally; neither database migration is applied to any hosted project.** Until the owner applies
+`supabase/migrations/20261114000000_b2c_enquiries.sql` and then `supabase/migrations/20261120000000_b2c_reliability.sql` (in that order), every enquiry endpoint answers **503 "not set up yet"**. The enquiry screens are described in `docs/B2C_ENQUIRY_SCREENS.md`.
 
 ## What it does
 
@@ -49,7 +49,7 @@ Verified against the real SQL in PGlite: `tests/rls.test.ts` (isolation) and `te
 | Method and path | Purpose |
 |---|---|
 | `GET /api/b2c/enquiries?limit=&offset=&status=&customerId=` | list, newest activity first. `limit` 1..100 (default 50); response `{data, page:{limit,offset,hasMore}}` |
-| `POST /api/b2c/enquiries` `{source, message, productId?, customerId? \| customer?:{name, email?, phone?, instagram?, city?}}` | log an enquiry (201, `{data, customer:{id,created}\|null, warning?}`). `customer` finds an existing customer of this organisation by EXACT email (lower-case), phone (digits) or Instagram handle, else creates one through the CRM's own path after the enquiry exists. `warning` appears if the customer could not be saved or linked. The same message from the same customer on the same channel within 10 minutes is a 409 with `existingId` |
+| `POST /api/b2c/enquiries` `{source, message, productId?, customerId? \| customer?:{name, email?, phone?, instagram?, city?}}` | log an enquiry (201, `{data, customer:{id,created}\|null, warning?}`). `customer` finds an existing customer of this organisation by EXACT email (lower-case), phone (digits) or Instagram handle, else creates one **in the same database transaction as the enquiry** (so a failed enquiry leaves no customer, and simultaneous requests for one new person share one customer). `warning` appears if more than one existing customer matches (nobody is linked). The same message from the same customer on the same channel within 10 minutes is a 409 with `existingId` |
 | `GET /api/b2c/enquiries/:id/messages?limit=&offset=` | the conversation, oldest first, paged; each message shows its real approval status |
 | `GET /api/b2c/enquiries/:id` | enquiry + messages (status follows the approval) + follow-ups + history |
 | `POST /api/b2c/enquiries/:id/recommendations` `{productId?}` | catalogue matches (nothing saved) |
@@ -69,14 +69,24 @@ Modified: `liveDecideApproval` (claim guard for `b2c_reply`; the status sync is 
 
 - **Scenarios** (`context.scenario`): `product_enquiry`, `comparison`, `purchase_intent`, `general`, `needs_human` (complaint, refund, order status: always wins, never reaches AI). Comparison and purchase-intent are detected from wording and sent to AI only as the closed keywords `comparison` / `ready to buy`. A comparison draft lists each matched product with its recorded category and first description sentence; a purchase-intent draft thanks the customer and says a person will confirm the details. No price, stock, payment detail, order confirmation or date is ever written; the claim guard still scans the final text.
 - **Recommendations** carry `imageUrl` and `catalogueGaps` (no description / image / category / price / stock recorded). The endpoints also return `catalogueNotes` for the reviewer (nothing matched; only one product to compare; a matched product missing a description or image). Nothing is filled in.
-- **Customer matching** is exact equality on normalised values: email lower-case, Instagram lower-case without "@", phone compared as digits (so "+91 98765 43210" and "+919876543210" match; "98765 43210" without the country code does not). `* % \\` are refused in any contact detail, and no pattern matching is used. Validation reuses the CRM's `parseCustomerInput` (same limits as the Customers page); the customer is created with the CRM's `liveCreateCustomer` (same activity line). Limits: a customer created elsewhere with an upper-case email will not match an enquiry's lower-case email, and two simultaneous first-time submissions for a customer who is not on file could still create two customer rows (`customers` has no unique constraint).
-- **Duplicate guard** is decided inside `create_b2c_enquiry` under an advisory lock (10-minute window on identical message text + channel + customer or none).
+- **Customer matching** (decided by `create_b2c_enquiry` under advisory locks, in this order: email, Instagram, phone): email lower-case; Instagram lower-case without "@"; phone compared as digits. Phones match when the digits are identical, or when one side is a 10-digit national number and the other is the same ten digits behind a 1-3 digit country code ("98765 43210" matches "+91 98765 43210"). Two numbers that both carry a country code must be fully equal, so "+91 …" and "+44 …" with the same last ten digits are never merged. More than one match for a detail is ambiguous: nothing is linked or created. A matched customer is only ever filled in (blank email/phone/Instagram/city); existing values are never overwritten. An email-only and a phone-only request share no identifier, so they cannot be recognised as one person until a request carries both. `* % \\` are refused in any contact detail, and no pattern matching is used. Validation reuses the CRM's `parseCustomerInput` (same limits as the Customers page); the customer is created with the CRM's `liveCreateCustomer` (same activity line). Limits: a customer created elsewhere with an upper-case email will not match an enquiry's lower-case email, and two simultaneous first-time submissions for a customer who is not on file could still create two customer rows (`customers` has no unique constraint).
+- **Duplicate guard** is decided inside `create_b2c_enquiry` under an advisory lock (10-minute window on identical message text + channel + customer or none), after the customer is resolved, so a repeat from a brand-new person is also caught.
 - AI prompt version is now `b2c-reply-v2`.
+
+## Reliability migration (20261120000000_b2c_reliability.sql, NOT applied)
+
+1. `create_b2c_enquiry` gains an optional `p_customer jsonb`: find-or-create the customer in the same transaction (see matching above). The old 6-argument call still works.
+2. Partial unique index `tasks_one_open_b2c_followup (org_id, related_ref) where source = 'B2C enquiry' and status = 'open'`: one open follow-up per enquiry, whatever the application does. It fails to build only if an organisation already has two open follow-ups on one enquiry; resolve those first.
+3. Trigger `tasks_guard_b2c_followup`: a B2C follow-up cannot be re-pointed at another enquiry, source or organisation.
+4. Close versus submit race (found by the real-PostgreSQL test): `submit_b2c_reply` now locks the enquiry row after the message, the same lock a close holds while its guard runs, and refuses a closed enquiry. Lock order is message then enquiry everywhere, so there is no deadlock; a retry of an already-submitted reply racing the approver's decision on the same message could in principle be chosen as a deadlock victim by PostgreSQL (a retryable error).
+
+Rollback: drop the 7-argument function and recreate the 6-argument one from the first migration, drop the index, trigger and `private.guard_b2c_followup()`, restore `private.guard_enquiry()` and `submit_b2c_reply` from the first migration. No data changes.
 
 ## Known limitations
 
 - Recommendations are keyword/field matching, not semantic search; there are no style tags or approved claims for live products.
-- Follow-up completion is handled through the existing Tasks page (status on the task); the enquiry view just reads it.
+- Follow-ups are tasks (source "B2C enquiry"). They can be created, edited, postponed, completed and reopened through the B2C endpoints or the Tasks page; the Tasks page does not know the one-open rule, so a reopen there fails with a database error rather than a friendly message.
+- Customers have no unique constraint on contact details (existing CRM rows and manual entry would violate one), so uniqueness is guaranteed only for customers created through `create_b2c_enquiry`, not for ones typed into the Customers page at the same moment.
 - Not verified against the hosted Supabase project (migration not applied) or a live OpenAI call (not approved).
 - **Concurrency** was verified on a disposable PostgreSQL 18.6 with four independent connections (simultaneous submit, edit versus submit, duplicate drafts, approve versus reject, retries, rollback; including forced lock-wait orders), not only in PGlite. The scripts live outside the repository (scratch folder); the in-repo PGlite suite proves the rules and idempotency but not parallel lock behaviour. The hosted Supabase project has not been tested.
 - Hard deletion of enquiry messages and of enquiries that have messages is blocked by design (see Database). A superuser can still drop the trigger or truncate the tables; no application role can.
@@ -84,4 +94,4 @@ Modified: `liveDecideApproval` (claim guard for `b2c_reply`; the status sync is 
 
 ## Applying it (owner)
 
-Paste the migration into the Supabase SQL Editor, then smoke-test: create an enquiry, draft a reply (template), submit, approve in Approvals, `mark-sent`.
+Paste the first migration, then the reliability migration, into the Supabase SQL Editor of a DEVELOPMENT project first (never straight to production), then smoke-test: create an enquiry, draft a reply (template), submit, approve in Approvals, `mark-sent`.

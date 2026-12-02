@@ -8,7 +8,7 @@ const db = vi.hoisted(() => {
   const o = {
     t: {} as Record<string, Row[]>, reads: [] as string[], n: 0,
     /** Makes opening this table fail like a missing table (42P01), or like a code fault (TypeError). */
-    missing: "", crash: "",
+    missing: "", crash: "", signedOut: false,
     /** The fake reproduces what the migration's triggers do (the real SQL is tested in tests/b2c-enquiry-db.test.ts): the enquiry status follows the latest reply. */
     refresh(eid: unknown): void {
       const last = (o.t.enquiry_messages ?? []).filter((m) => m.enquiry_id === eid && m.direction === "outbound").at(-1);
@@ -24,20 +24,41 @@ const db = vi.hoisted(() => {
 
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: async () => ({
-    auth: { getUser: async () => ({ data: { user: { id: "u1", email: "u1@test.invalid" } }, error: null }) },
-    rpc: async (fn: string, a: Record<string, unknown>) => {
+    auth: { getUser: async () => ({ data: { user: db.signedOut ? null : { id: "u1", email: "u1@test.invalid" } }, error: null }) },
+    rpc: async (fn: string, a0: Record<string, unknown>) => {
+      let a = a0;
       if (db.missing === "rpc") return { data: null, error: { code: "PGRST202", message: `Could not find the function public.${fn} in the schema cache` } };
       db.beforeRpc?.(fn);
       if (fn === "create_b2c_enquiry") {
+        // Mirrors the SQL's find-or-create (the real SQL is tested in tests/b2c-enquiry-db.test.ts and tests/b2c-enquiry-concurrency.test.ts).
+        let cust = (a.p_customer_id as string | null) ?? null; let made = false; let ambiguous = false;
+        const pc = a.p_customer as Record<string, string | null> | null;
+        if (!cust && pc) {
+          const D = (p: unknown) => String(p ?? "").replace(/\D/g, "");
+          const rows = (db.t.customers ??= []).filter((c) => c.org_id === a.p_org_id);
+          const pick = (m: Row[]): string | null => { if (m.length > 1) ambiguous = true; return m.length === 1 ? String(m[0].id) : null; };
+          if (pc.email) cust = pick(rows.filter((c) => String(c.email ?? "").toLowerCase() === pc.email));
+          if (!cust && !ambiguous && pc.instagram) cust = pick(rows.filter((c) => String(c.instagram ?? "").replace(/^@/, "").toLowerCase() === pc.instagram));
+          if (!cust && !ambiguous && pc.phone) { const w = D(pc.phone); cust = pick(rows.filter((c) => { const d = D(c.phone); return !!d && (d === w || (w.length === 10 && d.length >= 11 && d.length <= 13 && d.endsWith(w)) || (d.length === 10 && w.length >= 11 && w.length <= 13 && w.endsWith(d))); })); }
+          if (!cust && !ambiguous) {
+            if (db.crash === "customers") return { data: null, error: { code: "XX000", message: "simulated customer failure (rolled back)" } };
+            cust = crypto.randomUUID(); made = true;
+            (db.t.customers ??= []).push({ id: cust, org_id: a.p_org_id, name: pc.name, email: pc.email ?? null, phone: pc.phone ?? null, instagram: pc.instagram ?? null, city: pc.city ?? null, interests: [], created_at: new Date().toISOString() });
+          } else if (cust) {
+            const row = rows.find((c) => c.id === cust)!;
+            for (const k of ["email", "phone", "instagram", "city"] as const) if (!row[k] && pc[k]) row[k] = pc[k];
+          }
+        }
+        a = { ...a, p_customer_id: cust };
         const since = Date.now() - 10 * 60_000;
         const hit = (db.t.enquiry_messages ?? []).find((m) => m.org_id === a.p_org_id && m.direction === "inbound" && m.body === a.p_message && String(m.created_at) >= new Date(since).toISOString()
           && (db.t.enquiries ?? []).some((e) => e.id === m.enquiry_id && e.source === a.p_source && (e.customer_id ?? null) === (a.p_customer_id ?? null)));
-        if (hit) return { data: { id: hit.enquiry_id, duplicate: true }, error: null };
-        if (db.crash === "enquiry_messages") return { data: null, error: { code: "XX000", message: "simulated failure after the enquiry row (rolled back)" } };
+        if (hit) return { data: { id: hit.enquiry_id, duplicate: true, customer_id: cust, customer_created: false, customer_ambiguous: ambiguous }, error: null };
+        if (db.crash === "enquiry_messages") { if (made) db.t.customers = (db.t.customers ?? []).filter((c) => c.id !== cust); return { data: null, error: { code: "XX000", message: "simulated failure after the enquiry row (rolled back)" } }; }
         const eid = crypto.randomUUID();
         (db.t.enquiries ??= []).push({ id: eid, org_id: a.p_org_id, customer_id: a.p_customer_id ?? null, product_id: a.p_product_id ?? null, source: a.p_source, status: "new", subject: a.p_subject, created_at: new Date().toISOString(), last_message_at: new Date().toISOString() });
         (db.t.enquiry_messages ??= []).push({ id: crypto.randomUUID(), org_id: a.p_org_id, enquiry_id: eid, direction: "inbound", body: a.p_message, status: "received", generated_by: "customer", product_id: a.p_product_id ?? null, approval_id: null, model: null, created_at: new Date().toISOString() });
-        return { data: { id: eid, duplicate: false }, error: null };
+        return { data: { id: eid, duplicate: false, customer_id: cust, customer_created: made, customer_ambiguous: ambiguous }, error: null };
       }
       if (fn === "submit_b2c_reply") {
         const m = (db.t.enquiry_messages ?? []).find((r) => r.id === a.p_message_id && r.enquiry_id === a.p_enquiry_id && r.org_id === a.p_org_id && r.direction === "outbound");
@@ -1078,8 +1099,10 @@ describe("M1: customer matching is exact (no wildcard, no partial match)", () =>
       const r = await json(await create({ message: `Do you have rings? ${phone}`, customer: { name: "Same Person", phone } }));
       expect(r.customer, phone).toEqual({ id: C1, created: false });
     }
-    const partial = await json(await create({ message: "Do you have bangles?", customer: { name: "Other", phone: "98765 43210" } })); // no country code: a different number
-    expect(partial.customer.created).toBe(true);
+    const national = await json(await create({ message: "Do you have bangles?", customer: { name: "Other", phone: "98765 43210" } })); // the same ten digits without the country code: the same person
+    expect(national.customer).toEqual({ id: C1, created: false });
+    const otherCountry = await json(await create({ message: "Do you have studs?", customer: { name: "Elsewhere", phone: "+44 98765 43210" } })); // a different country code: never merged
+    expect(otherCountry.customer.created).toBe(true);
     const tail = await json(await create({ message: "Do you have chains?", customer: { name: "Tail", phone: "+1 555 000 3210" } })); // same last four digits only
     expect(tail.customer.created).toBe(true);
   });
@@ -1095,7 +1118,7 @@ describe("M1: customer matching is exact (no wildcard, no partial match)", () =>
     expect(mine("agent_activity").some((a) => a.agent === "crm" && /Added customer: Asha Rao/.test(String(a.action)))).toBe(true);
     expect(mine("enquiries")[0].customer_id).toBe(made.id);
   });
-  it("no orphan customer if the enquiry cannot be created, and a customer that cannot be saved is reported, not hidden", async () => {
+  it("no orphan customer if the enquiry cannot be created, and a customer that cannot be saved fails the whole request (one transaction)", async () => {
     const before = mine("customers").length;
     db.crash = "enquiry_messages"; // the create function fails (its transaction is rolled back)
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1105,15 +1128,13 @@ describe("M1: customer matching is exact (no wildcard, no partial match)", () =>
     expect(mine("customers")).toHaveLength(before);
     expect(mine("enquiries")).toHaveLength(0);
     db.crash = "";
-    db.beforeRpc = () => { db.crash = "customers"; }; // the enquiry is created, then the CRM insert fails
-    const r = await create({ message: "Do you have hoops?", customer: { name: "Asha Rao", email: "asha@example.com" } });
-    db.crash = "";
-    expect(r.status).toBe(201);
-    const body = await json(r);
-    expect(body.customer).toBeNull();
-    expect(body.warning).toMatch(/customer could not be added/);
+    const spy2 = vi.spyOn(console, "error").mockImplementation(() => {});
+    db.crash = "customers"; // the customer insert fails inside the same transaction: the enquiry is not created either
+    try {
+      expect((await create({ message: "Do you have hoops?", customer: { name: "Asha Rao", email: "asha@example.com" } })).status).toBe(500);
+    } finally { spy2.mockRestore(); db.crash = ""; }
     expect(mine("customers")).toHaveLength(before);
-    expect(mine("enquiries")).toHaveLength(1);
+    expect(mine("enquiries")).toHaveLength(0);
   });
 });
 
@@ -1256,5 +1277,91 @@ describe("M4: one live draft per enquiry; history is never blocked", () => {
     expect(next.status).toBe(200);
     expect((await json(next)).regenerated).toBe(false);
     expect(mine("enquiry_messages").filter((m) => m.direction === "outbound")).toHaveLength(2);
+  });
+});
+
+describe("freeze round: signed-out access, AI timeout and malformed output, database-side customer creation (mocked database)", () => {
+  const readReplies = (): Row[] => mine("enquiry_messages").filter((m) => m.direction === "outbound");
+
+  it("a signed-out caller gets 401 from every B2C route and nothing is written", async () => {
+    const e = await newEnquiry();
+    const d = (await json(await act(e.id, "reply", {}))).data;
+    const before = { enquiries: mine("enquiries").length, messages: mine("enquiry_messages").length, tasks: mine("tasks").length, customers: mine("customers").length };
+    db.signedOut = true;
+    try {
+      const results = await Promise.all([
+        list(), getOne(e.id), messagesOf(e.id), create({ message: "hello", customer: { name: "X", email: "x@example.com" } }),
+        act(e.id, "reply", {}), act(e.id, "recommendations", {}), act(e.id, "close", {}), act(e.id, "reopen", {}), act(e.id, "follow-up", { dueDate: tomorrow(), reason: "x" }),
+        msg(e.id, d.id, "edit", { body: "x" }), msg(e.id, d.id, "submit"), msg(e.id, d.id, "mark-sent"),
+        patchFollow(e.id, e.id, { status: "done" }), completeFollow(e.id, e.id),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(results.map(() => 401));
+    } finally { db.signedOut = false; }
+    expect({ enquiries: mine("enquiries").length, messages: mine("enquiry_messages").length, tasks: mine("tasks").length, customers: mine("customers").length }).toEqual(before);
+  });
+
+  it("a member of ANOTHER organisation gets 404 for this organisation's enquiry, messages and follow-ups, and cannot act on them", async () => {
+    const e = await newEnquiry();
+    const d = (await json(await act(e.id, "reply", {}))).data;
+    db.t.memberships = [{ user_id: "u1", org_id: OTHER, role: "owner", organizations: { is_demo: false } }];
+    for (const r of [await getOne(e.id), await messagesOf(e.id), await act(e.id, "reply", {}), await act(e.id, "close", {}), await act(e.id, "follow-up", { dueDate: tomorrow(), reason: "x" }), await msg(e.id, d.id, "submit")])
+      expect(r.status).toBe(404);
+    expect((await list()).status).toBe(200);
+    expect(((await json(await list())).data as { id: string }[]).map((x) => x.id)).not.toContain(e.id);   // the other organisation never sees this organisation's enquiries
+  });
+
+  it("an AI provider that never answers is cut off at the time limit and the template reply is used", async () => {
+    const recs = recommendProducts("pearl hoop earrings please", CATALOGUE);
+    const hang = fakeTransport((req) => new Promise((_res, rej) => { req.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" }))); }));
+    const out = await buildReply(analyseEnquiry("pearl hoop earrings please").context, recs, deps(hang, { config: cfg({ timeoutMs: 20 }) }));
+    expect(out.generator).toBe("template");
+    expect(out.note).toMatch(/failed|time/i);
+    expect(out.body.length).toBeGreaterThan(20);
+  });
+
+  it("malformed AI output (not JSON, empty, wrong shape, wrong types, an array, huge) is never used", async () => {
+    const recs = recommendProducts("pearl hoop earrings please", CATALOGUE);
+    const ctx = analyseEnquiry("pearl hoop earrings please").context;
+    for (const payload of [{}, { reply: "" }, { reply: "   " }, { reply: ["a"] }, { reply: { text: "x" } }, [], "plain string", { reply: "Pearl hoop earrings. ".repeat(500) }]) {
+      const out = await buildReply(ctx, recs, deps(fakeTransport(okBody(payload))));
+      expect(out.generator, JSON.stringify(payload).slice(0, 40)).toBe("template");
+    }
+    const notJson = await buildReply(ctx, recs, deps(fakeTransport({ status: 200, body: "this is not json" } as never)));
+    expect(notJson.generator).toBe("template");
+  });
+
+  it("an AI failure while a reply is drafted still produces a saved template draft and sends nothing", async () => {
+    const e = await newEnquiry();
+    const r = await act(e.id, "reply", {});
+    expect(r.status).toBeLessThan(300);
+    expect(readReplies().at(-1)).toMatchObject({ status: "draft" });
+    expect(mine("approvals").filter((a) => a.type === "B2C Reply")).toHaveLength(0);   // a draft is not an approval until a person submits it
+  });
+
+  it("a new customer is created by the DATABASE call (one transaction), not by a second request from the application", async () => {
+    const r = await create({ message: "Do you have bangles?", customer: { name: "Db Made", email: "dbmade@example.com" } });
+    expect(r.status).toBe(201);
+    expect(db.reads.filter((t) => t === "customers")).toHaveLength(0);            // the application never queried or inserted into customers itself
+    expect(mine("customers").filter((c) => c.email === "dbmade@example.com")).toHaveLength(1);
+  });
+
+  it("an ambiguous match saves the enquiry, links nobody, and tells the caller", async () => {
+    db.t.customers = [...(db.t.customers ?? []), { id: crypto.randomUUID(), org_id: ORG, name: "T1", email: "twin@example.com", created_at: new Date().toISOString() }, { id: crypto.randomUUID(), org_id: ORG, name: "T2", email: "twin@example.com", created_at: new Date().toISOString() }];
+    const before = mine("customers").length;
+    const r = await create({ message: "Twin enquiry about hoops", customer: { name: "Twin", email: "twin@example.com" } });
+    expect(r.status).toBe(201);
+    const body = await json(r);
+    expect(body.customer).toBeNull();
+    expect(body.warning).toMatch(/more than one existing customer/);
+    expect(mine("customers")).toHaveLength(before);
+  });
+
+  it("a duplicate created from a new customer's details returns the existing enquiry id with 409", async () => {
+    const first = await create({ message: "Do you have anklets?", customer: { name: "Dup Person", email: "dup@example.com" } });
+    const firstBody = await json(first);
+    const again = await create({ message: "Do you have anklets?", customer: { name: "Dup Person", email: "dup@example.com" } });
+    expect(again.status).toBe(409);
+    expect((await json(again)).existingId).toBe(firstBody.data.id);
+    expect(mine("customers").filter((c) => c.email === "dup@example.com")).toHaveLength(1);
   });
 });

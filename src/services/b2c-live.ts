@@ -7,13 +7,13 @@ import { readAiConfig } from "@/lib/ai/config";
 import { buildReply } from "@/lib/b2c-live/ai";
 import { analyseEnquiry, catalogueNotes, recommendProducts } from "@/lib/b2c-live/recommend";
 import { replyViolations } from "@/lib/b2c-live/reply";
-import { MAX_REPLY, cleanMessage, isUuid, phoneDigits, type FollowUpInput, type FollowUpPatch, type ListQuery } from "@/lib/b2c-live/validate";
+import { MAX_REPLY, cleanMessage, isUuid, type FollowUpInput, type FollowUpPatch, type ListQuery } from "@/lib/b2c-live/validate";
 import type { Approval } from "@/types";
 import type {
-  Enquiry, EnquiryDetail, EnquiryFollowUp, EnquiryInput, EnquiryMessage, EnquiryStatus, MessageStatus, NewCustomerInput, Page, ProductRecommendation, ReplyOutcome, EnquiryContext,
+  Enquiry, EnquiryDetail, EnquiryFollowUp, EnquiryInput, EnquiryMessage, EnquiryStatus, MessageStatus, Page, ProductRecommendation, ReplyOutcome, EnquiryContext,
 } from "@/types/enquiry";
 import { aiRuntime } from "./content-ai";
-import { ctx, fail, liveCreateCustomer, liveLog, liveProduct, liveProducts } from "./live";
+import { ctx, fail, liveLog, liveProduct, liveProducts } from "./live";
 import { toApproval, type ApprovalRow } from "./live-map";
 
 /** The enquiry tables do not exist yet (the migration has not been applied). The API answers 503. */
@@ -70,27 +70,6 @@ async function loadMessages(supabase: Sb, orgId: string, enquiryId: string): Pro
  *  (decided inside the create_b2c_enquiry function, under a lock, so two simultaneous requests cannot both create one). */
 export const DUPLICATE_WINDOW_MS = 10 * 60_000;
 
-/** An existing customer of THIS organisation with exactly this email (stored lower-case), this Instagram handle (lower-case) or this phone number (compared as
- *  digits). Every comparison is exact: no value is ever used as a pattern, so "%" or "*" can never match somebody else's record. Never creates anything. */
-async function findCustomer(supabase: Sb, orgId: string, c: NewCustomerInput): Promise<string | null> {
-  for (const [col, val] of [["email", c.email], ["instagram", c.instagram]] as const) {
-    if (!val) continue;
-    const { data, error } = await supabase.from("customers").select("id").eq("org_id", orgId).eq(col, val).order("created_at").limit(1);
-    if (error) fail(error);
-    const hit = ((data ?? []) as { id: string }[])[0];
-    if (hit) return hit.id;
-  }
-  if (c.phone) {
-    // Stored phones may be formatted ("98765 43210"), so narrow by the last four digits (digits only, so no wildcard can come from the caller) and compare the full digits exactly.
-    const want = phoneDigits(c.phone);
-    const { data, error } = await supabase.from("customers").select("id, phone").eq("org_id", orgId).like("phone", `%${want.slice(-4)}%`).order("created_at").limit(100);
-    if (error) fail(error);
-    const hit = ((data ?? []) as { id: string; phone: string | null }[]).find((r) => r.phone && phoneDigits(r.phone) === want);
-    if (hit) return hit.id;
-  }
-  return null;
-}
-
 export async function createEnquiry(input: EnquiryInput): Promise<B2cResult<{ enquiry: EnquiryDetail; customer: { id: string; created: boolean } | null; warning?: string }>> {
   if (!(await isLiveOrg())) return NOT_LIVE;
   const { supabase, orgId, userId } = await ctx();
@@ -100,8 +79,6 @@ export async function createEnquiry(input: EnquiryInput): Promise<B2cResult<{ en
     const { data, error } = await supabase.from("customers").select("id").eq("org_id", orgId).eq("id", input.customerId).maybeSingle();
     if (error) fail(error);
     if (!data) return refuse("customer_not_found", "Customer not found.");
-  } else if (input.customer) {
-    customerId = await findCustomer(supabase, orgId, input.customer);
   }
   if (input.productId) {
     const p = await liveProduct(input.productId);
@@ -110,23 +87,19 @@ export async function createEnquiry(input: EnquiryInput): Promise<B2cResult<{ en
   }
   const subject = clip(input.message.split("\n")[0] ?? "", 120) || "Enquiry";
   // One transaction in the database: the enquiry and its first message exist together or not at all, and a repeat of the same message is answered with the existing enquiry.
-  const made = await supabase.rpc("create_b2c_enquiry", { p_org_id: orgId, p_source: input.source, p_customer_id: customerId, p_product_id: input.productId, p_subject: subject, p_message: input.message });
+  const made = await supabase.rpc("create_b2c_enquiry", { p_org_id: orgId, p_source: input.source, p_customer_id: customerId, p_product_id: input.productId, p_subject: subject, p_message: input.message,
+    p_customer: !customerId && input.customer ? input.customer : null });
   check(made.error);
-  const res = made.data as { id: string; duplicate: boolean } | null;
+  const res = made.data as { id: string; duplicate: boolean; customer_id: string | null; customer_created: boolean; customer_ambiguous: boolean } | null;
   if (!res) fail({ message: "Database request failed" });
   if (res.duplicate) return refuse("duplicate", "This enquiry was already logged a moment ago. Open the existing conversation instead.", undefined, res.id);
-  // A new customer is created only AFTER the enquiry exists, so a failed enquiry never leaves an orphan customer behind. It goes through the CRM's own path
-  // (same validation, same activity line). If that fails the enquiry stands without a customer and the caller is told.
-  let customerCreated = false;
+  // The customer was found or created by the database in the same transaction as the enquiry (under locks, so two simultaneous requests for one new person
+  // share one customer, and a failed enquiry leaves no customer behind).
+  customerId = res.customer_id ?? customerId;
+  const customerCreated = res.customer_created;
   let warning: string | undefined;
-  if (!customerId && input.customer) {
-    try {
-      const c = await liveCreateCustomer({ name: input.customer.name, email: input.customer.email, phone: input.customer.phone, instagram: input.customer.instagram, city: input.customer.city, interests: [] });
-      const link = await supabase.from("enquiries").update({ customer_id: c.id }).eq("org_id", orgId).eq("id", res.id);
-      if (link.error) warning = "The enquiry was saved and the customer was added to the CRM, but they could not be linked to it. Link them by hand.";
-      else { customerId = c.id; customerCreated = true; }
-    } catch { warning = "The enquiry was saved, but the customer could not be added to the CRM. Add them from the Customers page."; }
-  }
+  if (res.customer_ambiguous) warning = "The enquiry was saved, but more than one existing customer matches those contact details, so none was linked. Link the right one by hand.";
+  if (customerCreated && input.customer) await liveLog({ agent: "crm", action: `Added customer: ${input.customer.name}` });
   const row = await loadEnquiry(supabase, orgId, res.id);
   if (!row) fail({ message: "Database request failed" });
   const messages = await loadMessages(supabase, orgId, res.id);
@@ -345,6 +318,7 @@ export async function createFollowUp(enquiryId: string, input: FollowUpInput): P
     org_id: orgId, title: clip(`Follow up: ${input.reason}`, 200), source: "B2C enquiry", priority: input.priority, due_at: `${input.dueDate}T12:00:00.000Z`,
     assignee_id: input.assigneeId, related_ref: ref,
   }).select("id, title, due_at, status, priority, assignee_id").single();
+  if ((made.error as { code?: string } | null)?.code === "23505") return refuse("duplicate", "This enquiry already has an open follow-up.");
   if (made.error || !made.data) fail(made.error ?? { message: "Database request failed" });
   const r = made.data as { id: string; title: string; due_at: string | null; status: EnquiryFollowUp["status"]; priority: EnquiryFollowUp["priority"]; assignee_id: string | null };
   await note(supabase, orgId, userId, enquiryId, `Created a follow-up due ${input.dueDate}`);
@@ -413,6 +387,7 @@ export async function updateFollowUp(enquiryId: string, followUpId: string, patc
   if (patch.dueDate) change.due_at = `${patch.dueDate}T12:00:00.000Z`;
   if (patch.reason) change.title = clip(`Follow up: ${patch.reason}`, 200);
   const up = await supabase.from("tasks").update(change).eq("org_id", orgId).eq("id", followUpId).eq("related_ref", ref).eq("status", task.status).select(TASK_COLS);
+  if ((up.error as { code?: string } | null)?.code === "23505") return refuse("duplicate", "This enquiry already has an open follow-up.");
   if (up.error) fail(up.error);
   const row = ((up.data ?? []) as TaskRow[])[0];
   if (!row) return refuse("invalid_state", "The follow-up changed while it was being updated. Reload and try again.");
