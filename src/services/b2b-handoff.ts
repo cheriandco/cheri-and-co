@@ -7,6 +7,7 @@
 import { ConflictError } from "@/lib/auth/access";
 import { isUuid, toRpcArgs, type HandoffCandidates, type HandoffInput, type HandoffRecord, type HandoffSummary } from "@/lib/b2b-handoff";
 import type { Customer, Order } from "@/types";
+import { customerIdentityConflict } from "./customer-conflict";
 import { ctx, fail, liveCustomer, liveOrder } from "./live";
 
 export class HandoffNotSetUpError extends Error {
@@ -21,6 +22,8 @@ const notSetUp = (e: DbError) => ["PGRST202", "42883", "42P01", "PGRST205"].incl
 function check(error: DbError | null): void {
   if (!error) return;
   if (notSetUp(error)) throw new HandoffNotSetUpError();
+  const clash = customerIdentityConflict(error); // checked before the generic 23505 below, which means "handoff changed by someone else"
+  if (clash) throw clash;
   if (error.code === "P0001") {
     let matches: string[] = [];
     try { const d = JSON.parse(error.details ?? "[]"); if (Array.isArray(d)) matches = d.filter(isUuid); } catch { /* no detail */ }

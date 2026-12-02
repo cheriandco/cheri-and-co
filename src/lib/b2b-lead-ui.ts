@@ -1,6 +1,7 @@
 /** Pure helpers behind the B2B lead screens (B-5): what is shown for an unscored lead, filtering and sorting of the lead list, and display names. No I/O. */
 import type { PipelineStage, Retailer } from "@/types";
 import { LEAD_SOURCES } from "./validate";
+import { daysUntilDue } from "./overdue";
 
 /** A live lead whose score was never saved (older leads, until their retailer is next saved). A score of 0 is a real score; this is not 0. The sample demo has no
  *  `scoring`, so none of its rows is unscored. */
@@ -51,7 +52,8 @@ export function followUpText(count: number, nextDue: string | null, now = new Da
   if (!count) return "";
   const label = `${count} pending`;
   if (!nextDue) return label;
-  const days = Math.floor((new Date(nextDue).getTime() - now.getTime()) / 86_400_000);
+  const days = daysUntilDue(nextDue, now); // the shared rule (src/lib/overdue.ts): whole UTC calendar days, so it agrees with the dashboard and the Tasks page
+  if (days === null) return label;
   return days < 0 ? `${label} · overdue` : days === 0 ? `${label} · due today` : `${label} · due in ${days}d`;
 }
 

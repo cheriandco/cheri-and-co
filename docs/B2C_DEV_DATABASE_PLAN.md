@@ -77,7 +77,7 @@ Every item needs the owner's approval before it is done. Items marked (O) are th
    | 1 | Tables exist; RLS enabled on each (`select relname, relrowsecurity from pg_class …`); `private` schema not exposed |
    | 4 | `products` has `description`, `image_url` |
    | 5 | `enquiries`, `enquiry_messages` exist; functions `create_b2c_enquiry`, `submit_b2c_reply` exist; trigger `b2c_reply_sync` on `approvals` |
-   | 11 | `create_b2c_enquiry` has 7 arguments; no 6-argument overload remains; index `tasks_one_open_b2c`; trigger `tasks_guard_b2c` |
+   | 11 | `create_b2c_enquiry` has 7 arguments; no 6-argument overload remains; index `tasks_one_open_b2c_followup`; trigger `tasks_guard_b2c_followup` |
    | 6 to 10 | Tables/columns/functions named in section 1 exist |
 
 6. Create synthetic test data (all clearly fake, prefix `DEVTEST`), via SQL editor as admin:

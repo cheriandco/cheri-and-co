@@ -69,7 +69,7 @@ Run in `D:\cheri-and-co`:
 - Live AI: not exercised.
 - A retry of an already-submitted reply racing the approver's decision on the same message could be a PostgreSQL deadlock victim (retryable error); not reproduced.
 - No unique constraint on customer contact details; uniqueness holds for customers created through B2C, not for simultaneous manual entry on the Customers page.
-- The Tasks page does not know the one-open-follow-up rule (a reopen there surfaces a database error).
+- The Tasks page does not know the one-open-follow-up rule in advance; a refused reopen now shows the correct B2C sentence (409) instead of the B2B lead wording. Verified with the fake client only, not against a database.
 - Keyword recommendations only; no semantic search.
 
 ## 6. Freeze

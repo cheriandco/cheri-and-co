@@ -3,6 +3,7 @@
  *  never trusted twice, and every accepted row goes through the same `parse*Input` checks as the forms and the API. */
 import { ORDER_CHANNELS, ORDER_STATUSES } from "@/types";
 import type { OrderChannel, OrderStatus } from "@/types";
+import { identityKeys } from "./customer-identity";
 import { CsvError, parseCsv, toCsv } from "./csv";
 import { isPriority, LEAD_SOURCES, parseCustomerInput, parseLeadSource, parseOrderInput, parseRetailerInput, type CustomerInput, type LeadSource, type OrderInput, type RetailerInput } from "./validate";
 import type { Priority } from "@/types";
@@ -108,12 +109,14 @@ function checkPhone(errors: string[], value: string) {
 
 /* ------------------------------------------------------------------ duplicate keys */
 
-const handle = (s: string) => lower(s).replace(/^@/, "");
+/** The keys a customer is judged by. Email, phone and Instagram come from the one shared rule (src/lib/customer-identity.ts, mirrored by the database trigger);
+ *  with none of them, the preview falls back to name plus city (the database never conflicts on a name). */
 export function customerKeys(c: { name: string; email: string; phone: string; instagram: string; city: string }): string[] {
+  const k = identityKeys(c);
   const keys: string[] = [];
-  if (c.email) keys.push(`email:${lower(c.email)}`);
-  if (digits(c.phone).length >= 7) keys.push(`phone:${digits(c.phone).slice(-10)}`);
-  if (handle(c.instagram)) keys.push(`instagram:${handle(c.instagram)}`);
+  if (k.email) keys.push(`email:${k.email}`);
+  if (k.phone) keys.push(`phone:${k.phone}`);
+  if (k.instagram) keys.push(`instagram:${k.instagram}`);
   if (!keys.length) keys.push(`name:${lower(c.name)}|${lower(c.city)}`);
   return keys;
 }

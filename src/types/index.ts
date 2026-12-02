@@ -3,6 +3,7 @@
 
 import type { AmazonSummary } from "@/lib/amazon/summary";
 import type { B2cEnquirySummary } from "@/lib/b2c-summary";
+import type { LiveKpi } from "@/lib/live-overview";
 
 export type AgentKey = "b2c" | "b2b" | "amazon" | "content" | "crm";
 
@@ -277,6 +278,8 @@ export interface Task {
   assignee: string;
   status: "open" | "done" | "postponed";
   href: string;
+  /** The due date as stored (ISO). Live tasks only; `due` is the label for people. The overdue badge reads this, never the label. */
+  dueAt?: string | null;
 }
 
 export interface Activity {
@@ -342,6 +345,8 @@ export interface DashboardSummary {
   amazonLive?: AmazonSummary | null;
   /** Live organisations only: counts of the customer enquiries stored for B2C. Absent for the demo, which uses `enquiries` (sample conversations). */
   b2cLive?: B2cEnquirySummary | null;
+  /** Live organisations only: the KPI row, each figure a count of the organisation's own records (null = could not be read). Absent for the demo, which uses `kpis`. */
+  liveKpis?: LiveKpi[];
   tasks: Task[];
 }
 

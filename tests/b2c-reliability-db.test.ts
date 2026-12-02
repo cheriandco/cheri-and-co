@@ -53,7 +53,7 @@ const customers = (org = ORG_A) => rows(`select * from public.customers where or
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(stub);
-  for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261120000000_b2c_reliability"]) await db.exec(mig(m));
+  for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff", "20261120000000_b2c_reliability", "20261121000000_customer_identity"]) await db.exec(mig(m));
   await db.exec(`
     insert into auth.users (id, raw_user_meta_data) values ('${OWNER}','{}'),('${STAFF}','{}'),('${VIEWER}','{}'),('${OWNER_B}','{}'),('${NOBODY}','{}');
     insert into public.organizations (id, name) values ('${ORG_A}', 'Org A'), ('${ORG_B}', 'Org B');
@@ -62,11 +62,11 @@ beforeAll(async () => {
 afterAll(async () => { await db.close(); });
 
 describe("customer find-or-create inside create_b2c_enquiry (DB-backed)", () => {
-  it("creates the customer and the enquiry together, normalised, and links them", async () => {
+  it("creates the customer and the enquiry together, storing what was typed (trimmed), and links them", async () => {
     const r = await create({ name: "  Asha Rao ", email: " Asha@Example.COM ", phone: "+91 98765-43210", instagram: "@Asha.Rao", city: "Pune" });
     expect(r).toMatchObject({ duplicate: false, customer_created: true, customer_ambiguous: false });
     const c = (await customers()).find((x) => x.id === r.customer_id)!;
-    expect(c).toMatchObject({ name: "Asha Rao", email: "asha@example.com", instagram: "asha.rao", city: "Pune", org_id: ORG_A });
+    expect(c).toMatchObject({ name: "Asha Rao", email: "Asha@Example.COM", instagram: "@Asha.Rao", phone: "+91 98765-43210", city: "Pune", org_id: ORG_A });
     expect((await rows(`select customer_id from public.enquiries where id = '${r.id}'`))[0].customer_id).toBe(r.customer_id);
   });
 
@@ -85,10 +85,10 @@ describe("customer find-or-create inside create_b2c_enquiry (DB-backed)", () => 
     expect(b.customer_id).toBe(a.customer_id);
   });
 
-  it("matches a phone across formatting and across national / international spelling, but never across two different country codes", async () => {
+  it("matches a phone across formatting when both carry the same country code, and never across different country codes", async () => {
     const base = await create({ name: "Phone Person", phone: "+919811122233" });
     expect(base.customer_created).toBe(true);
-    for (const p of ["+91 98111 22233", "+(91) 98111-22233", "98111 22233", "919811122233"]) {
+    for (const p of ["+91 98111 22233", "+(91) 98111-22233", "(+91) 98111 22233", "0091 98111 22233"]) {
       const r = await create({ name: "Same", phone: p });
       expect({ p, same: r.customer_id === base.customer_id, created: r.customer_created }).toEqual({ p, same: true, created: false });
     }
@@ -97,6 +97,27 @@ describe("customer find-or-create inside create_b2c_enquiry (DB-backed)", () => 
     expect(uk.customer_id).not.toBe(base.customer_id);
     const tail = await create({ name: "Tail", phone: "+1 555 111 2233" });         // same last digits only
     expect(tail.customer_created).toBe(true);
+  });
+  it("two numbers with no country code match on their last ten digits", async () => {
+    const base = await create({ name: "Local", phone: "98222 33344" });
+    const r = await create({ name: "Local again", phone: "098222 33344" });
+    expect(r).toMatchObject({ customer_id: base.customer_id, customer_created: false });
+  });
+  it("a number with a country code against one without is NOT matched automatically: a new customer is made and the possible match is returned", async () => {
+    const base = await create({ name: "Intl", phone: "+91 98333 44455" });
+    const r = await create({ name: "Maybe Same", phone: "98333 44455" });
+    expect(r).toMatchObject({ customer_created: true, customer_ambiguous: false });
+    expect(r.customer_id).not.toBe(base.customer_id);
+    expect(r.customer_possible_matches).toEqual([base.customer_id]);
+    const back = await create({ name: "Maybe Same 2", phone: "+91 98333 44455" });   // the explicit side still matches its own kind
+    expect(back).toMatchObject({ customer_id: base.customer_id, customer_created: false });
+  });
+  it("junk and implausible phone numbers never match anyone and never block", async () => {
+    for (const p of ["0000000000", "1234567890", "12345", "1212121212", "Not recorded"]) {
+      const a = await create({ name: `Junk ${p}`, phone: p });
+      const b = await create({ name: `Junk again ${p}`, phone: p });
+      expect({ p, a: a.customer_created, b: b.customer_created, same: a.customer_id === b.customer_id }).toEqual({ p, a: true, b: true, same: false });
+    }
   });
 
   it("an email match wins over a phone that belongs to somebody else, and the other person is left alone", async () => {
@@ -116,7 +137,10 @@ describe("customer find-or-create inside create_b2c_enquiry (DB-backed)", () => 
   });
 
   it("two customers already share a detail: nothing is linked or created, the enquiry is still saved, and the caller is told", async () => {
-    await db.exec(`insert into public.customers (org_id, name, email) values ('${ORG_A}', 'Twin One', 'twin@example.com'), ('${ORG_A}', 'Twin Two', 'twin@example.com')`);
+    // legacy duplicates (recorded before the identity trigger existed): the trigger is switched off only to build the fixture
+    await db.exec(`alter table public.customers disable trigger customers_guard_identity;
+      insert into public.customers (org_id, name, email) values ('${ORG_A}', 'Twin One', 'twin@example.com'), ('${ORG_A}', 'Twin Two', 'twin@example.com');
+      alter table public.customers enable trigger customers_guard_identity;`);
     const before = (await customers()).length;
     const r = await create({ name: "Twin", email: "twin@example.com" });
     expect(r).toMatchObject({ duplicate: false, customer_id: null, customer_created: false, customer_ambiguous: true });

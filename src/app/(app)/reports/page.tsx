@@ -20,6 +20,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         ))}
       </div>
       {r.note && <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>{r.note}</p>}
+      {r.series.length === 0 && r.metrics.length === 0 && <p className="muted" style={{ margin: 0 }}>Nothing to show yet.</p>}
+      {r.series.length > 0 && (
       <div className="grid two">
         <DashboardCard><SectionHeader title={r.seriesTitle} /><BarChart data={r.series} title={r.seriesTitle} /></DashboardCard>
         <DashboardCard flush>
@@ -30,6 +32,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           ]} />
         </DashboardCard>
       </div>
+      )}
     </div>
   );
 }

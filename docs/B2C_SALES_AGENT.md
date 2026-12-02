@@ -85,7 +85,7 @@ Rollback: drop the 7-argument function and recreate the 6-argument one from the 
 ## Known limitations
 
 - Recommendations are keyword/field matching, not semantic search; there are no style tags or approved claims for live products.
-- Follow-ups are tasks (source "B2C enquiry"). They can be created, edited, postponed, completed and reopened through the B2C endpoints or the Tasks page; the Tasks page does not know the one-open rule, so a reopen there fails with a database error rather than a friendly message.
+- Follow-ups are tasks (source "B2C enquiry"). They can be created, edited, postponed, completed and reopened through the B2C endpoints or the Tasks page; the Tasks page does not offer the one-open rule up front, but a reopen that would leave two open is refused by the database and shown as a 409 "This enquiry already has an open follow-up. Complete or close that one first" (fixed locally; it used to carry the B2B lead wording).
 - Customers have no unique constraint on contact details (existing CRM rows and manual entry would violate one), so uniqueness is guaranteed only for customers created through `create_b2c_enquiry`, not for ones typed into the Customers page at the same moment.
 - Not verified against the hosted Supabase project (migration not applied) or a live OpenAI call (not approved).
 - **Concurrency** was verified on a disposable PostgreSQL 18.6 with four independent connections (simultaneous submit, edit versus submit, duplicate drafts, approve versus reject, retries, rollback; including forced lock-wait orders), not only in PGlite. The scripts live outside the repository (scratch folder); the in-repo PGlite suite proves the rules and idempotency but not parallel lock behaviour. The hosted Supabase project has not been tested.

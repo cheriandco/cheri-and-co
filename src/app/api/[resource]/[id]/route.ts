@@ -1,4 +1,5 @@
 import { deny, errorResponse } from "@/lib/auth/access";
+import { writePermission } from "@/lib/auth/roles";
 import { NextResponse } from "next/server";
 import * as s from "@/services";
 import { isOrderStatus, isStage, parseCustomerInput, parseLostReason, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
@@ -33,7 +34,7 @@ export async function DELETE(req: Request, ctx: Ctx) {
 
 export async function PATCH(req: Request, ctx: Ctx) {
   const { resource, id } = await ctx.params;
-  const denied = await deny(resource === "products" ? "products:write" : resource === "orders" ? "orders:write" : "pipeline:write", req);
+  const denied = await deny(writePermission(resource), req);
   if (denied) return denied;
   const body = await readJson(req);
   if (!body) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });

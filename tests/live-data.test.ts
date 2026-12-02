@@ -119,7 +119,7 @@ describe("sample data never reaches a live organisation", () => {
     expect(await getRetailers()).toEqual([]); // empty because this organisation has none, never the sample retailers
     expect(await getNotifications()).toEqual([]);
     expect(await getSearchIndex()).toEqual([]);
-    expect((await getReports()).map((r) => r.id)).toEqual(["sales"]); // only Sales, computed from this organisation's delivered orders; no sample sections
+    expect((await getReports()).map((r) => r.id)).toEqual(["sales", "b2c", "operations"]); // Sales from this organisation's delivered orders, B2C and Operations from its own counts; no sample sections
     expect((await getAmazon()).rows).toEqual([]);
   });
   it("the dashboard and the orchestrator show only live counts and 'not connected' for the rest", async () => {
@@ -169,6 +169,42 @@ describe("live writes", () => {
     expect(ins.payload!.due_at).toEqual(expect.any(String));
     expect(h.calls.some((c) => c.table === "agent_activity" && c.op === "insert")).toBe(true);
   });
+  describe("F-2 a change made on the Tasks page leaves the same trail as the owning agent", () => {
+    const acts = () => h.calls.filter((c) => c.table === "agent_activity" && c.op === "insert").map((c) => c.payload!);
+    it("a CRM task completed logs a crm line naming the task, scoped to this organisation", async () => {
+      await updateTask("t1", { status: "done" });
+      expect(acts()).toEqual([expect.objectContaining({ org_id: ORG, agent: "crm", action: "Completed the follow-up: Call Asha", actor_id: "u1" })]);
+    });
+    it("a B2B lead follow-up logs under b2b", async () => {
+      h.tables.tasks[0].source = "B2B Lead Agent";
+      const { AGENT_NAMES } = await import("@/lib/agents");
+      h.tables.tasks[0].source = AGENT_NAMES.b2b;
+      await updateTask("t1", { status: "postponed" });
+      expect(acts()[0]).toMatchObject({ agent: "b2b", action: "Marked the follow-up postponed: Call Asha" });
+    });
+    it("a B2C enquiry follow-up writes the enquiry history with the B2C wording, plus a b2c activity line", async () => {
+      h.tables.tasks[0] = { ...h.tables.tasks[0], source: "B2C enquiry", related_ref: "/b2c?enquiry=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+      await updateTask("t1", { status: "done" });
+      const rows = acts();
+      expect(rows).toContainEqual(expect.objectContaining({ org_id: ORG, agent: "b2c", ref_type: "enquiry", ref_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", action: "Completed the follow-up" }));
+      expect(rows).toContainEqual(expect.objectContaining({ agent: "b2c", action: "Completed the follow-up for an enquiry" }));
+    });
+    it("a postpone on the Tasks page records the new due date", async () => {
+      h.tables.tasks[0].due_at = "2026-12-01T17:00:00Z";
+      await updateTask("t1", { due: "Postponed +1 day" });
+      expect(acts()[0].action).toMatch(/^Updated the follow-up \(now due 2026-12-02\): Call Asha$/);
+    });
+    it("an assignee-only or empty change records nothing, and a failing history write does not fail the update", async () => {
+      await expect(updateTask("t1", { assignee: "Anika" })).rejects.toBeTruthy();
+      expect(acts()).toHaveLength(0);
+      h.insertError = { message: "history down" };
+      await expect(updateTask("t1", { status: "done" })).resolves.toMatchObject({ status: "done" });
+    });
+    it("a task from another organisation changes nothing and logs nothing", async () => {
+      expect(await updateTask("t2", { status: "done" })).toBeNull();
+      expect(acts()).toHaveLength(0);
+    });
+  });
   it("a refused write becomes a 403, not a crash", async () => {
     h.insertError = { code: "42501", message: "new row violates row-level security policy" };
     await expect(createTask({ title: "x", due: "Today", priority: "low", assignee: "A" })).rejects.toMatchObject({ status: 403 });
@@ -179,6 +215,36 @@ describe("live writes", () => {
     const upd = h.calls.find((c) => c.op === "update")!;
     expect(upd.eq).toMatchObject({ org_id: ORG, id: "t1" });
     expect(await updateTask("t2", { status: "done" })).toBeNull(); // another organisation's id matches nothing
+  });
+
+  // Reopening a follow-up on the shared Tasks page can hit either of two unique indexes; each needs its own, correct sentence (not the B2B one for a B2C task).
+  describe("reopening a follow-up that would leave two open for the same thing", () => {
+    const dup = (index: string) => ({ code: "23505", message: `duplicate key value violates unique constraint "${index}"` });
+    const reopen = (index: string) => { h.updateFault = () => dup(index); return updateTask("t1", { status: "open" }); };
+    it("a B2C enquiry follow-up is refused with a 409 that talks about the enquiry, not a lead", async () => {
+      const err = await reopen("tasks_one_open_b2c_followup").catch((e) => e);
+      expect(err).toMatchObject({ message: expect.stringMatching(/^This enquiry already has an open follow-up/) });
+      expect(String(err.message)).not.toMatch(/lead/i);
+    });
+    it("a B2B lead follow-up keeps its own sentence", async () => {
+      await expect(reopen("tasks_lead_trigger_pending_idx")).rejects.toThrow(/already exists for the lead/);
+    });
+    it("an index the app does not know gets a neutral sentence, not a wrong specific one", async () => {
+      const err = await reopen("some_future_index").catch((e) => e);
+      expect(err.message).toBe("Another open follow-up already exists for this item");
+    });
+    it("the API turns it into a 409 with that sentence and no database words", async () => {
+      const { errorResponse } = await import("@/lib/auth/access");
+      const err = await reopen("tasks_one_open_b2c_followup").catch((e) => e);
+      const res = errorResponse(err);
+      expect(res.status).toBe(409);
+      const body = await res.json() as { error: string };
+      expect(body.error).not.toMatch(/duplicate key|constraint|23505/i);
+    });
+    it("a different database error is still a plain failure, never a 409", async () => {
+      h.updateFault = () => ({ code: "XX000", message: "boom" });
+      await expect(updateTask("t1", { status: "open" })).rejects.toThrow("Database request failed");
+    });
   });
 });
 
@@ -233,7 +299,7 @@ describe("mapping helpers", () => {
 
 /* ---------- Slice 2: customers, retailers, leads (fake client: proves app logic, not the real database) ---------- */
 import { POST as postResource } from "@/app/api/[resource]/route";
-import { createCustomer, createRetailer, getCustomer, moveDeal } from "@/services";
+import { createCustomer, createRetailer, getCustomer, moveDeal, updateCustomer } from "@/services";
 import { parseCustomerInput, parseRetailerInput } from "@/lib/validate";
 import { mapsSearchUrl, toCustomer, toDeal, toRetailer } from "@/services/live-map";
 
@@ -834,7 +900,7 @@ describe("slice 4: revenue and purchase rules", () => {
   it("revenue counts delivered orders only, from this organisation, for the last twelve weeks", async () => {
     h.calls.length = 0;
     const [sales] = await getReports();
-    const q = h.calls.find((c) => c.table === "orders")!;
+    const q = h.calls.find((c) => c.table === "orders" && c.eq.status === "delivered")!; // (the Operations section also reads customers' purchase counts)
     expect(q.eq).toMatchObject({ org_id: ORG, status: "delivered" });
     expect(sales.metrics.map((m) => [m.label, m.value])).toEqual([["Revenue (delivered)", "₹1,501"], ["Delivered orders", "2"], ["Average order value", "₹750"]]);
     expect(sales.series).toHaveLength(6);
@@ -861,8 +927,8 @@ describe("slice 4: revenue and purchase rules", () => {
     expect(r.metrics[0]).toEqual({ label: "Revenue (delivered)", value: "₹400", change: 100 });
     expect(r.metrics[1]).toMatchObject({ value: "2", change: 100 });
   });
-  it("only the Sales section exists for a live organisation; a demo organisation keeps all seven sample sections", async () => {
-    expect((await getReports()).map((r) => r.id)).toEqual(["sales"]);
+  it("a live organisation gets Sales, B2C and Operations (no sample sections); a demo organisation keeps all seven sample sections", async () => {
+    expect((await getReports()).map((r) => r.id)).toEqual(["sales", "b2c", "operations"]);
     setMembership(true);
     const demo = await getReports();
     expect(demo).toHaveLength(7);
@@ -880,7 +946,7 @@ describe("slice 4: revenue and purchase rules", () => {
   it("any role that can read can see the report; the report never writes", async () => {
     setRole("viewer");
     h.calls.length = 0;
-    expect((await getReports()).map((r) => r.id)).toEqual(["sales"]);
+    expect((await getReports()).map((r) => r.id)).toEqual(["sales", "b2c", "operations"]);
     expect(h.calls.filter((c) => c.op !== "select")).toEqual([]);
   });
 });
@@ -1134,7 +1200,7 @@ describe("customers added or edited by hand: duplicates are refused", () => {
     expect(writesToCustomers()).toEqual([]);
   });
   it("adding a customer with an existing phone number in another format is a 409", async () => {
-    const res = await post("customers", { name: "Someone", phone: "098765 43210" });
+    const res = await post("customers", { name: "Someone", phone: "+91 98765-43210" });
     expect(res.status).toBe(409);
     expect((await res.json()).error).toContain("phone number");
     expect(writesToCustomers()).toEqual([]);
@@ -1182,5 +1248,61 @@ describe("customers added or edited by hand: duplicates are refused", () => {
   });
   it("editing a customer who does not exist is still a 404", async () => {
     expect((await patchCustomer("99999999-9999-4999-8999-999999999990", { name: "Nobody", email: "meera@example.com" })).status).toBe(404);
+  });
+});
+
+describe("customer identity conflicts are one answer in every path (the database trigger is the last word)", () => {
+  const TRIGGER = { code: "23505", message: "Another customer in this organisation already has this email address.", details: "customers_identity field=email id=00000000-0000-4000-8000-000000000001" };
+  const WANT = "Another customer already has this email address. Open that customer instead of saving a duplicate.";
+  const input = { name: "Asha", email: "asha@example.com", phone: null, instagram: null, city: null, interests: [] as string[] };
+
+  it("CRM create: the trigger's refusal becomes a 409 with the shared wording, even when the app-side check saw nothing", async () => {
+    h.tables.customers = [];
+    h.insertError = TRIGGER;
+    await expect(createCustomer(input, { rejectDuplicates: true })).rejects.toMatchObject({ name: "ConflictError", message: WANT });
+  });
+  it("CRM edit: the same answer", async () => {
+    h.tables.customers = [{ id: "11111111-1111-4111-8111-111111111111", org_id: ORG, name: "Asha", email: null, phone: null, instagram: null, city: null, interests: [], created_at: "2026-01-01T00:00:00Z" }];
+    h.updateFault = (table) => (table === "customers" ? (TRIGGER as { code?: string; message: string }) : null);
+    await expect(updateCustomer("11111111-1111-4111-8111-111111111111", input)).rejects.toMatchObject({ name: "ConflictError", message: WANT });
+  });
+  it("another unique violation on customers is not mistaken for an identity conflict", async () => {
+    h.tables.customers = [];
+    h.insertError = { code: "23505", message: 'duplicate key value violates unique constraint "customers_org_id_id_key"' };
+    await expect(createCustomer(input)).rejects.not.toMatchObject({ message: WANT });
+  });
+  it("CSV import: a row refused by the trigger is reported as failed with the shared text; a later import of another row still saves", async () => {
+    h.tables.customers = [];
+    const { runImport } = await import("@/services/import");
+    const head = "name,email,phone,instagram,city,interests\n";
+    h.insertError = TRIGGER;
+    const refused = await runImport("customers", `${head}First,first@example.com,,,,\n`);
+    expect(refused?.created).toBe(0);
+    expect(refused?.failed).toEqual([expect.objectContaining({ line: 2, error: WANT })]);
+    h.insertError = null;
+    const saved = await runImport("customers", `${head}Second,second@example.com,,,,\n`);
+    expect(saved).toMatchObject({ created: 1, failed: [] });
+  });
+  it("B2B handoff: the trigger's refusal is the identity conflict, not the generic 'changed by someone else'", async () => {
+    const { liveCompleteHandoff } = await import("@/services/b2b-handoff");
+    h.rpcResult = { data: null, error: TRIGGER as { code?: string; message: string } };
+    await expect(liveCompleteHandoff("22222222-2222-4222-8222-222222222222", { customer: { mode: "create", name: "Asha", email: "asha@example.com", phone: null, instagram: null, city: null, interests: [] }, order: null }))
+      .rejects.toMatchObject({ name: "ConflictError", message: WANT });
+  });
+  it("B2C intake: the same refusal is a 'duplicate' answer, not a crash", async () => {
+    const { createEnquiry } = await import("@/services/b2c-live");
+    h.rpcResult = { data: null, error: TRIGGER as { code?: string; message: string } };
+    const res = await createEnquiry({ source: "instagram", customerId: null, customer: { name: "Asha", email: "asha@example.com" }, productId: null, message: "Do you have hoops?" } as never);
+    expect(res).toMatchObject({ ok: false, reason: "duplicate", error: WANT });
+  });
+  it("the duplicate report reads through the database function, never throws, and null means unreadable (not 'no duplicates')", async () => {
+    const { liveDuplicateReport } = await import("@/services/customer-duplicate-report");
+    h.rpcResult = { data: { groups: [{ field: "email", key: "a@b.co", customer_ids: ["x", "y"] }], possible: [{ customer_ids: ["p", "q"] }] }, error: null };
+    expect(await liveDuplicateReport()).toEqual({ groups: [{ field: "email", key: "a@b.co", customerIds: ["x", "y"] }], possiblePhoneMatches: [["p", "q"]] });
+    expect(h.rpcCalls.at(-1)).toEqual({ fn: "customer_duplicate_groups", args: { p_org_id: ORG } });
+    h.rpcResult = { data: null, error: { message: "function does not exist" } };
+    expect(await liveDuplicateReport()).toBeNull();
+    h.rpcResult = { data: { groups: [], possible: [] }, error: null };
+    expect(await liveDuplicateReport()).toEqual({ groups: [], possiblePhoneMatches: [] });
   });
 });

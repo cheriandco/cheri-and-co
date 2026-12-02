@@ -100,7 +100,7 @@ describe.skipIf(!MODULES)("B2C enquiries against a real PostgreSQL (independent 
     connect = async () => { const c = new PgClient({ host: "127.0.0.1", port, user: "postgres", password: "local-test-only", database: "b2c", max: 1 }); await c.connect(); return c; };
     admin = await connect(); open.push(admin);
     await admin.query(stub);
-    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261120000000_b2c_reliability"]) await admin.query(migration(m));
+    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff", "20261120000000_b2c_reliability", "20261121000000_customer_identity"]) await admin.query(migration(m));
     await admin.query(`
       insert into auth.users (id, raw_user_meta_data) values ('${OWNER_A}','{}'),('${STAFF_A}','{}'),('${STAFF_A2}','{}'),('${OWNER_B}','{}');
       insert into public.organizations (id, name) values ('${ORG_A}', 'Org A'), ('${ORG_B}', 'Org B');
@@ -140,11 +140,12 @@ describe.skipIf(!MODULES)("B2C enquiries against a real PostgreSQL (independent 
       }
     });
 
-    it("the same person arriving at the same time with the same phone in different spellings (with or without an email) still ends as one customer", async () => {
+    it("the same person arriving at the same time with the same phone (same country code) in different spellings, with or without an email, still ends as one customer", async () => {
       const email = `mixed-${seq}@example.com`, tail = String(1000000000 + (++seq % 1000000)).slice(-10);
       const c = await crew(STAFF_A);
       // Every racer carries the phone (in different spellings); an email-only and a phone-only request share no identifier, so no system could know they are one person.
-      const people: Record<string, string>[] = [{ email, phone: `+91${tail}` }, { phone: `+91 ${tail}` }, { phone: tail }, { email, phone: `+91 ${tail}` }, { email, phone: `91${tail}` }, { phone: `+91-${tail}` }];
+      // all carry the same explicit country code (a number with a code and one without are only a POSSIBLE match since the identity migration, so they are not mixed here)
+      const people: Record<string, string>[] = [{ email, phone: `+91${tail}` }, { phone: `+91 ${tail}` }, { phone: `0091${tail}` }, { email, phone: `+91 ${tail}` }, { email, phone: `(+91) ${tail}` }, { phone: `+91-${tail}` }];
       const out = await Promise.all(c.map((x, i) => run(x, enquirySql({ msg: unique("mixed"), customer: { name: "Mixed", ...people[i] } }))));
       expect(losses(out), JSON.stringify(losses(out))).toHaveLength(0);
       const found = await rows(`select id from public.customers where org_id = '${ORG_A}' and (email = '${email}' or regexp_replace(coalesce(phone, ''), '\\D', '', 'g') like '%${tail}')`);

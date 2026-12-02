@@ -1,4 +1,5 @@
 import { deny, errorResponse } from "@/lib/auth/access";
+import { writePermission } from "@/lib/auth/roles";
 import { NextResponse } from "next/server";
 import * as s from "@/services";
 import { isPriority, parseCustomerInput, parseOrderInput, parseLeadSource, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
@@ -28,7 +29,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ resource: stri
 
 export async function POST(req: Request, ctx: { params: Promise<{ resource: string }> }) {
   const { resource } = await ctx.params;
-  const denied = await deny(resource === "tasks" ? "tasks:write" : resource === "products" ? "products:write" : resource === "orders" ? "orders:write" : "pipeline:write", req);
+  const denied = await deny(writePermission(resource), req);
   if (denied) return denied;
   if (resource === "customers" || resource === "retailers" || resource === "products" || resource === "orders") {
     try { return await createRecord(resource, await readJson(req)); } catch (e) { return errorResponse(e); }

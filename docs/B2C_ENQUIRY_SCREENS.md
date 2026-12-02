@@ -57,6 +57,13 @@ These prove what is offered and worded in each state. **There is no browser DOM 
 - Not viewed in a browser; not verified against a hosted database (see above). First real use should be a development project with synthetic enquiries.
 - The log form does not offer a product picker; a product can still be pinned through "Draft about this" after "Show matching products".
 - The customer list used for names is read in full (as the Customers page does); fine for a small business, to be revisited if customers grow into the thousands.
-- The Tasks page still does not know the one-open-follow-up rule (backend limitation, unchanged).
+- The Tasks page does not know the one-open-follow-up rule in advance; a reopen the database refuses is shown as "This enquiry already has an open follow-up. Complete or close that one first" (409). Verified with the fake client only.
 - Enquiry counts on the dashboard and in the Orchestrator are described in `docs/B2C_ENQUIRY_COUNTS.md`.
 - Live AI drafting has never been called; with AI off (the default) drafts come from the deterministic template.
+
+## Reading what the customer asked and the "Ready to buy" badge (added after the first screens commit; within B2C scope)
+
+- **Enquiry page:** a panel "What the customer is asking" shows the kind of enquiry (product enquiry, comparing, ready to buy, general, needs a person) and four requirements: type of jewellery, style, occasion and budget. Anything the customer did not say is shown as "Not stated yet"; it is never guessed or filled in. Files: `src/lib/b2c-requirements.ts` (pure), `src/components/enquiry-reading.tsx`.
+- **Enquiry list:** a "Ready to buy" badge appears on a row only when the customer's own wording says they are ready to buy. It is read from the inbound messages of the listed enquiries in one batched read (`readyToBuy` in `src/services/b2c-view.ts`); a failed read just shows no badges.
+- It uses the same closed-vocabulary rules as the reply drafting, so what is shown cannot drift from what is drafted. **Nothing is stored, scored or predicted, nothing is sent**, and no workflow was added. Tests: `tests/b2c-requirements.test.ts` (11) and two additions to `tests/b2c-screens.test.ts`.
+- Limits: it can miss unusual phrasing; not viewed in a browser.

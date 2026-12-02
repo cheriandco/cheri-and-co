@@ -2,6 +2,7 @@
  *  Everything here produces SAMPLE suggestions that a human must approve before anything would happen. */
 import type { DiscoveryCandidate } from "@/mocks/agent-samples";
 import type { AgentKey, AmazonRow, Approval, Conversation, Deal, PipelineStage, Retailer, Task, Temperature } from "@/types";
+import { isHotLead, isPendingTask } from "@/lib/task-rules";
 
 export const SAMPLE_BADGE = "SAMPLE · simulated";
 
@@ -42,7 +43,8 @@ export function qualificationFactors(r: Retailer): Factor[] {
 
 /** What a sales person would do next with this retailer, by pipeline stage. */
 export function followUpFor(r: Pick<Retailer, "stage" | "business" | "temperature" | "contact">): { title: string; reason: string } {
-  const who = /to be confirmed/i.test(r.contact) ? "the owner" : r.contact;
+  // "Not recorded" is how a retailer with no contact is stored; it must read as "the owner", never as a name.
+  const who = /to be confirmed|^\s*not recorded\s*$/i.test(r.contact) ? "the owner" : r.contact;
   const map: Record<PipelineStage, { title: string; reason: string }> = {
     new: { title: `Send an intro email to ${who}`, reason: "New lead with no outreach yet." },
     qualified: { title: `Send the wholesale catalogue to ${who}`, reason: "Qualified and ready for a first offer." },
@@ -125,14 +127,18 @@ export function pricePosition(ourPrice: number, low: number, high: number): { pc
 
 /* ---------- CRM / orchestrator suggestions ---------- */
 
-export interface Suggestion { key: string; agent: AgentKey; title: string; reason: string; href: string; priority: "high" | "medium" | "low"; due: string }
+/** `evidence` (live recommendations only) names the actual count a recommendation is based on, so a reader can tell the measured fact from the suggestion. */
+export interface Suggestion { key: string; agent: AgentKey; title: string; reason: string; href: string; priority: "high" | "medium" | "low"; due: string; evidence?: string }
 
 export function buildSuggestions(input: { tasks: Task[]; deals: Deal[]; retailers: Retailer[]; approvals: Approval[]; amazon: AmazonRow[] }): Suggestion[] {
   const out: Suggestion[] = [];
-  const openTasks = new Set(input.tasks.filter((t) => t.status === "open").map((t) => t.title));
+  const pendingTasks = input.tasks.filter(isPendingTask);
+  const openTasks = new Set(pendingTasks.map((t) => t.title));
+  // A retailer that already has a pending task pointing at it (a B2B lead follow-up or one a person typed) does not need a second follow-up suggested.
+  const hasFollowUp = new Set(pendingTasks.map((t) => t.href));
   const add = (s: Suggestion) => { if (!openTasks.has(s.title) && !out.some((x) => x.key === s.key)) out.push(s); };
 
-  for (const r of input.retailers.filter((x) => x.temperature === "HOT" && x.stage !== "won" && x.stage !== "lost").slice(0, 3)) {
+  for (const r of input.retailers.filter((x) => isHotLead(x) && !hasFollowUp.has(`/retailers/${x.id}`)).slice(0, 3)) {
     const f = followUpFor(r);
     add({ key: `b2b-${r.id}`, agent: "b2b", title: f.title, reason: `${r.business} is a hot lead (score ${r.score}). ${f.reason}`, href: `/retailers/${r.id}`, priority: "high", due: "Today" });
   }

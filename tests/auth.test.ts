@@ -28,9 +28,9 @@ vi.mock("@supabase/ssr", () => ({
   createServerClient: () => ({ auth: { getClaims: async () => ({ data: { claims: (g.fake as Fake).claims ?? null } }) } }),
 }));
 
-import { csrfProblem, deny, requireAccess, AuthError } from "@/lib/auth/access";
+import { csrfProblem, deny, denyAll, requireAccess, AuthError } from "@/lib/auth/access";
 import { safeNext, isPublicPage } from "@/lib/auth/paths";
-import { can } from "@/lib/auth/roles";
+import { can, writePermission } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
 import { proxy } from "@/proxy";
 import { readStore } from "@/services/store";
@@ -85,6 +85,22 @@ describe("required mode: who gets in", () => {
     await expect(requireAccess("approvals:decide")).rejects.toMatchObject({ status: 403 });
     signIn(member("approver"));
     await expect(requireAccess("approvals:decide")).resolves.toBeTruthy();
+  });
+  it("P-1: the generic write routes ask for the same permission as the dedicated ones, so a viewer is refused on every resource", async () => {
+    signIn(member("viewer"));
+    for (const r of ["tasks", "customers", "retailers", "orders", "products"]) expect((await deny(writePermission(r)))?.status).toBe(403);
+    signIn(member("staff"));
+    for (const r of ["tasks", "customers", "retailers", "orders", "products"]) expect(await deny(writePermission(r))).toBeNull();
+  });
+  it("P-1: denyAll needs every permission (the B2B handoff writes customers and orders), and signed-out is 401", async () => {
+    const both = ["pipeline:write", "orders:write"] as const;
+    expect((await denyAll(both))?.status).toBe(401);
+    signIn(member("viewer"));
+    expect((await denyAll(both))?.status).toBe(403);
+    signIn(member("staff"));
+    expect(await denyAll(both)).toBeNull();
+    expect(await denyAll([])).toBeNull();
+    expect((await denyAll([...both, "approvals:decide"]))?.status).toBe(403); // one missing permission refuses the whole call
   });
   it("a live organisation passes access checks and reads its own data, not the sample store", async () => {
     signIn(member("owner", false));
@@ -168,7 +184,7 @@ describe("static guarantees", () => {
     for (const r of routes) {
       const src = read(r);
       const handlers = [...src.matchAll(/export async function (GET|POST|PATCH|PUT|DELETE)\(/g)].length;
-      const guards = [...src.matchAll(/await deny\(/g)].length;
+      const guards = [...src.matchAll(/await deny(?:All)?\(/g)].length; // denyAll(): one call that checks several permissions (the B2B handoff)
       expect(guards, r).toBe(handlers);
     }
   });

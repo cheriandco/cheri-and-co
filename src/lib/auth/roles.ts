@@ -41,6 +41,12 @@ const MATRIX: Record<Permission, readonly Role[]> = {
   "handoff:correct": ["owner", "admin"],
 };
 
+/** The permission needed to write a record of this kind through the generic resource routes (create and update). One place, so POST and PATCH of the same
+ *  resource can never disagree. Customers, retailers and pipeline moves are "pipeline:write". */
+export function writePermission(resource: string): Permission {
+  return resource === "tasks" ? "tasks:write" : resource === "products" ? "products:write" : resource === "orders" ? "orders:write" : "pipeline:write";
+}
+
 export const isRole = (v: unknown): v is Role => typeof v === "string" && (ROLES as readonly string[]).includes(v);
 
 export const can = (role: Role | null | undefined, permission: Permission): boolean =>

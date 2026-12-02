@@ -70,7 +70,7 @@ describe("customers", () => {
   });
   it("flags duplicates by email, phone digits, instagram handle, or name+city when nothing else is given — against the file and against what exists", () => {
     const ctx: ImportContext = { ...EMPTY_CONTEXT, customers: [{ id: "c1", name: "Meera", email: "Meera@Example.com", phone: "", instagram: "", city: "" }, { id: "c2", name: "Ravi", email: "", phone: "+91 90000 11111", instagram: "@ravi", city: "" }] };
-    const csv = `${CUSTOMERS}Meera Again,meera@example.com,,,,\nRavi P,,090000 11111,,,\nRavi Q,,,RAVI,,\nNew One,new@example.com,,,,\nNew One Again,NEW@example.com,,,,\nNo Contact,,,,Goa,\nno contact,,,,GOA,\nNo Contact,,,,Pune,\n`;
+    const csv = `${CUSTOMERS}Meera Again,meera@example.com,,,,\nRavi P,,+91 90000-11111,,,\nRavi Q,,,RAVI,,\nNew One,new@example.com,,,,\nNew One Again,NEW@example.com,,,,\nNo Contact,,,,Goa,\nno contact,,,,GOA,\nNo Contact,,,,Pune,\n`;
     const a = analyseImport("customers", csv, ctx);
     expect(a.report.rows.map((r) => r.status)).toEqual(["duplicate", "duplicate", "duplicate", "valid", "duplicate", "valid", "duplicate", "valid"]);
     expect(a.report.rows[0].note).toMatch(/existing customer/);

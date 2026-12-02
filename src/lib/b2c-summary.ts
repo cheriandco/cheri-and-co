@@ -6,9 +6,10 @@
  *    it and record that). Each is a step only a person can take.
  *  - "Awaiting approval": the reply is with an approver. It is waiting on someone else, so it is counted apart and never as "needing a person".
  *  - Replied and closed enquiries are finished from the team's side and are not "open".
- *  - A follow-up is overdue when its due DATE (UTC) is before today's date (UTC). Due today is not overdue. */
+ *  - A follow-up is overdue by the shared rule in src/lib/overdue.ts: its due DATE (UTC) is before today's date (UTC). Due today is not overdue. */
 import type { Enquiry, EnquiryStatus } from "@/types/enquiry";
 import { ENQUIRY_STATUSES } from "@/types/enquiry";
+import { isOverdue } from "@/lib/overdue";
 
 /** The most enquiries one summary reads. A larger organisation sees "at least". */
 export const ENQUIRY_SUMMARY_LIMIT = 500;
@@ -36,17 +37,21 @@ export type B2cEnquirySummary =
       longestWaiting: WaitingEnquiry | null;
       /** Null when the follow-ups could not be read: the enquiry counts stay valid, the follow-up figures are simply absent. */
       followUps: { open: number; overdue: number } | null;
+      /** Of the enquiries needing a person, how many have customer wording that says they are ready to buy (read from their messages, never stored). Null when not read. */
+      readyToBuy: { count: number; first: WaitingEnquiry | null } | null;
     };
 
 type Row = Pick<Enquiry, "id" | "status" | "subject" | "lastMessageAt">;
 
-export function summarizeEnquiries(rows: Row[], followUps: { dueAt: string | null }[] | null, now: Date, limit = ENQUIRY_SUMMARY_LIMIT): B2cEnquirySummary {
+/** readyIds: ids whose customer wording says ready to buy, or null when that could not be read. Only enquiries that need a person are counted, oldest first. */
+export function summarizeEnquiries(rows: Row[], followUps: { dueAt: string | null }[] | null, now: Date, limit = ENQUIRY_SUMMARY_LIMIT, readyIds: ReadonlySet<string> | null = null): B2cEnquirySummary {
   if (!rows.length) return { state: "empty" };
   const byStatus = Object.fromEntries(ENQUIRY_STATUSES.map((s) => [s, 0])) as Record<EnquiryStatus, number>;
   for (const r of rows) if (r.status in byStatus) byStatus[r.status]++;
   const waiting = rows.filter((r) => NEEDS_A_PERSON.includes(r.status))
     .sort((a, b) => a.lastMessageAt.localeCompare(b.lastMessageAt) || a.id.localeCompare(b.id))[0];
-  const today = now.toISOString().slice(0, 10);
+  const ready = readyIds === null ? null : rows.filter((r) => NEEDS_A_PERSON.includes(r.status) && readyIds.has(r.id))
+    .sort((a, b) => a.lastMessageAt.localeCompare(b.lastMessageAt) || a.id.localeCompare(b.id));
   return {
     state: "ready",
     total: rows.length,
@@ -55,7 +60,8 @@ export function summarizeEnquiries(rows: Row[], followUps: { dueAt: string | nul
     needingAction: NEEDS_A_PERSON.reduce((n, s) => n + byStatus[s], 0),
     awaitingApproval: byStatus.awaiting_approval,
     longestWaiting: waiting ? { id: waiting.id, subject: waiting.subject, status: waiting.status, since: waiting.lastMessageAt } : null,
-    followUps: followUps === null ? null : { open: followUps.length, overdue: followUps.filter((f) => !!f.dueAt && f.dueAt.slice(0, 10) < today).length },
+    followUps: followUps === null ? null : { open: followUps.length, overdue: followUps.filter((f) => isOverdue(f.dueAt, now)).length },
+    readyToBuy: ready === null ? null : { count: ready.length, first: ready[0] ? { id: ready[0].id, subject: ready[0].subject, status: ready[0].status, since: ready[0].lastMessageAt } : null },
   };
 }
 

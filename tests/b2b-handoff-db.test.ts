@@ -68,7 +68,7 @@ describe("B2B won-lead handoff (real SQL)", () => {
   beforeAll(async () => {
     db = new PGlite();
     await db.exec(stub);
-    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff"]) await db.exec(file(m));
+    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff", "20261121000000_customer_identity"]) await db.exec(file(m));
     await db.exec(`
       insert into auth.users (id, raw_user_meta_data) values ('${OWNER}','{}'),('${STAFF}','{}'),('${VIEWER}','{}'),('${OWNER_B}','{}'),('${OUTSIDER}','{}');
       insert into public.organizations (id, name) values ('${ORG_A}', 'Org A'), ('${ORG_B}', 'Org B');
@@ -79,7 +79,8 @@ describe("B2B won-lead handoff (real SQL)", () => {
   it("won lead with an existing customer: candidates are suggested by email, phone or Instagram and the person links one; nothing is created", async () => {
     const { r, l } = await lead({ business: "Aurelia", email: "Buyer@Aurelia.in", phone: "+91 98765-43210", instagram: "@aurelia" });
     const byEmail = await customer({ name: "Asha", email: "buyer@aurelia.in" });
-    const byPhone = await customer({ name: "Asha R", phone: "9876543210" });
+    const byPhone = await customer({ name: "Asha R", phone: "+91 98765 43210" });
+    await customer({ name: "National only", phone: "098765 43210" });   // no country code against the lead's +91: a possible match, never a suggestion
     await customer({ name: "Unrelated", email: "x@y.in", phone: "1112223334" });
     const cands = await candidates(STAFF, ORG_A, l);
     expect(cands.customers.map((c: Json) => c.id).sort()).toEqual([byEmail, byPhone].sort());
@@ -116,7 +117,7 @@ describe("B2B won-lead handoff (real SQL)", () => {
     const { l } = await lead({ business: "Dup1" });
     const existing = await customer({ name: "Old Customer", email: "dup@shop.in", phone: "+91 90000-00001", instagram: "@dupshop" });
     const before = await count("customers");
-    for (const input of [{ email: "DUP@shop.in" }, { phone: "9000000001" }, { instagram: "dupshop" }, { email: "other@x.in", phone: "(+91) 9000 000 001" }]) {
+    for (const input of [{ email: "DUP@shop.in" }, { phone: "+91 9000000001" }, { instagram: "dupshop" }, { email: "other@x.in", phone: "(+91) 9000 000 001" }]) {
       const e = await fails(STAFF, () => handoff(STAFF, ORG_A, l, { mode: "create", name: "New Name", ...input }));
       expect(e?.message, JSON.stringify(input)).toMatch(/matching customer already exists/i);
       expect(JSON.parse(e?.detail ?? "[]")).toEqual([existing]);

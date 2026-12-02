@@ -59,4 +59,8 @@ One existing assertion changed on purpose: `tests/m4-api.test.ts` expected the O
 - Not verified against a hosted database or viewed in a browser (the enquiry migrations are not applied anywhere).
 - Up to 5 sequential reads of 100 rows for a large organisation; a database-side `GROUP BY` function would be cheaper at scale, but it would need a migration, so it was not added.
 - "Overdue" uses UTC dates. A follow-up due today in India can read as due a few hours earlier or later than local midnight.
-- The Orchestrator still adds no B2C recommendations; the recommendation builder understands only sample rows.
+- Recommendations built from these counts are described in `docs/ORCHESTRATOR_RECOMMENDATIONS.md`. The summary also carries `readyToBuy` (how many enquiries needing a person read as ready to buy), used only by those recommendations.
+
+## Update: pending follow-ups (cross-agent audit)
+
+B2C follow-up counts now include **postponed** follow-ups (pending = open or postponed), and "overdue" uses the shared rule in `src/lib/overdue.ts`: the due date (UTC) is before today's UTC date. A follow-up due today is not overdue.

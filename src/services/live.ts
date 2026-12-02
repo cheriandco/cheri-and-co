@@ -1,6 +1,7 @@
 /** Live data, read and written through the signed-in user's own Supabase session, so Row Level Security applies to
  *  every call. The organisation always comes from the verified session (`orgId`), never from a request. Used only for
  *  organisations that are not flagged is_demo. This covers tasks, approvals, the audit log, agent activity, customers, retailers and leads. */
+import { customerIdentityConflict } from "./customer-conflict";
 import { cache } from "react";
 import { AuthError, ConflictError } from "@/lib/auth/access";
 import { getAuthUser } from "@/lib/auth/session";
@@ -9,6 +10,8 @@ import { findProhibitedClaims } from "@/lib/content-agent/claims";
 import { LEDGER_PREFIX } from "@/lib/ai/limits";
 import { renderPostForApproval, toView } from "@/lib/social/posts";
 import { liveFollowUpDraft } from "@/lib/agent-logic";
+import { AGENT_NAMES } from "@/lib/agents";
+import { followUpChangeText } from "@/lib/task-rules";
 import { scoreRetailer } from "@/lib/b2b-scoring";
 import { duplicateMessage, findDuplicateCustomer } from "@/lib/customer-duplicates";
 import { b2cFollowUpDraft, findOpportunities, type Opportunity } from "@/lib/b2c-opportunities";
@@ -99,6 +102,15 @@ export async function liveCreateTask(input: Pick<Task, "title" | "due" | "priori
   return toTask(data as TaskRow, new Map());
 }
 
+/** What to tell a person whose task change was refused because it would leave two open follow-ups for the same thing.
+ *  tasks_lead_trigger_pending_idx = B2B lead follow-up (B-3 migration); tasks_one_open_b2c_followup = B2C enquiry follow-up (B2C reliability migration).
+ *  An index this code does not know gets a neutral sentence rather than a wrong, specific one. */
+export function openFollowUpConflict(dbMessage: string): string {
+  if (/tasks_one_open_b2c_followup/.test(dbMessage)) return "This enquiry already has an open follow-up. Complete or close that one first";
+  if (/tasks_lead_trigger_pending_idx/.test(dbMessage)) return "Another pending follow-up of this kind already exists for the lead";
+  return "Another open follow-up already exists for this item";
+}
+
 export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">>): Promise<Task | null> {
   // The table stores a person's id, and the app has no way to pick a person yet, so say so instead of pretending the change was saved.
   if (patch.assignee !== undefined) throw new ConflictError("Assigning tasks to people is not available yet");
@@ -116,10 +128,12 @@ export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "stat
   if (!Object.keys(change).length) return null;
   const { data, error } = await supabase.from("tasks").update(change).eq("org_id", orgId).eq("id", id)
     .select("id, title, source, due_at, priority, status, assignee_id, related_ref");
-  // Reopening a lead follow-up while another of the same kind is pending hits the one-pending-per-lead-and-trigger index (B-3 migration).
-  if (error?.code === "23505") throw new ConflictError("Another pending follow-up of this kind already exists for the lead");
+  // Reopening a follow-up can hit one of two unique indexes; the wording must name the right one (Postgres puts the index name in the message).
+  if (error?.code === "23505") throw new ConflictError(openFollowUpConflict(error.message));
   if (error) fail(error);
   const row = ((data ?? []) as TaskRow[])[0];
+  // A change made on the Tasks page leaves the same trail as one made on the owning agent's own screen.
+  if (row && (patch.status || patch.due !== undefined)) await recordTaskChange(row, { status: patch.status, dueDate: patch.due !== undefined && row.due_at ? row.due_at.slice(0, 10) : undefined });
   return row ? toTask(row, new Map()) : null;
 }
 
@@ -185,6 +199,30 @@ export async function liveActivity(): Promise<Activity[]> {
 }
 
 /** Append-only history. A failure to log never undoes the action that was already saved. */
+/** One line in an enquiry's history (agent_activity with ref_type "enquiry"). Best effort: history must never fail the action it describes.
+ *  The B2C routes and the Tasks page both write through this, so an enquiry's history reads the same wherever the person clicked. */
+export async function recordEnquiryHistory(supabase: Awaited<ReturnType<typeof ctx>>["supabase"], orgId: string, userId: string, enquiryId: string, action: string): Promise<void> {
+  try { await supabase.from("agent_activity").insert({ org_id: orgId, agent: "b2c", action: action.slice(0, 500), ref_type: "enquiry", ref_id: enquiryId, actor_id: userId }); } catch { /* history is best effort */ }
+}
+
+const ENQUIRY_REF = /^\/b2c\?enquiry=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** What a status or due-date change made on the Tasks page leaves behind: an activity-log line for the owning agent, and, for a B2C enquiry follow-up,
+ *  the same history entries the B2C route writes. Best effort, never throws. */
+async function recordTaskChange(row: TaskRow, change: { status?: "open" | "done" | "postponed"; dueDate?: string }): Promise<void> {
+  try {
+    const enquiryId = row.source === "B2C enquiry" ? ENQUIRY_REF.exec(row.related_ref ?? "")?.[1] : undefined;
+    const text = followUpChangeText(change);
+    if (enquiryId) {
+      const { supabase, orgId, userId } = await ctx();
+      await recordEnquiryHistory(supabase, orgId, userId, enquiryId, text);
+      await liveLog({ agent: "b2c", action: `${followUpChangeText({ status: change.status })} for an enquiry` });
+      return;
+    }
+    await liveLog({ agent: row.source === AGENT_NAMES.b2b ? "b2b" : "crm", action: `${text}: ${row.title}` });
+  } catch { /* history is best effort */ }
+}
+
 export async function liveLog(entry: { agent?: AgentKey; action: string }): Promise<void> {
   try {
     const { supabase, orgId, userId } = await ctx();
@@ -244,6 +282,8 @@ export async function liveCreateCustomer(input: CustomerInput, opts: WriteOption
     if (clash) throw new ConflictError(duplicateMessage(clash));
   }
   const { data, error } = await supabase.from("customers").insert({ org_id: orgId, ...input }).select(CUSTOMER_COLS).single();
+  const clash = customerIdentityConflict(error); // the database's identity trigger is the last word, whatever the check above saw
+  if (clash) throw clash;
   if (error) fail(error);
   if (!opts.quiet) await liveLog({ agent: "crm", action: `Added customer: ${input.name}` });
   return toCustomer(data as CustomerRow, 0);
@@ -260,6 +300,8 @@ export async function liveUpdateCustomer(id: string, input: CustomerInput, opts:
     if (clash) throw new ConflictError(duplicateMessage(clash));
   }
   const { data, error } = await supabase.from("customers").update(input).eq("org_id", orgId).eq("id", id).select(CUSTOMER_COLS);
+  const clash = customerIdentityConflict(error);
+  if (clash) throw clash;
   if (error) fail(error);
   const row = ((data ?? []) as CustomerRow[])[0];
   if (!row) return null;

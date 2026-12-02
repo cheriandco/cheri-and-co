@@ -18,7 +18,7 @@ export type EnquiryListView =
 const failureState = (e: unknown): "not_set_up" | "unavailable" => (e instanceof NotSetUpError ? "not_set_up" : "unavailable");
 
 /** Ids of the listed enquiries whose customer messages say they are ready to buy. One batched read; a failed read just shows no badges. */
-async function readyToBuy(ids: string[]): Promise<Set<string>> {
+export async function readyToBuy(ids: string[]): Promise<Set<string>> {
   const out = new Set<string>();
   if (!ids.length) return out;
   try {

@@ -5,6 +5,7 @@ import { isLiveOrg } from "@/lib/auth/access";
 import { OrchestratorCard } from "@/components/agent-views";
 import { AmazonSummaryCard } from "@/components/amazon-summary-card";
 import { B2cEnquiryCard } from "@/components/b2c-enquiry-card";
+import { LiveKpiRow } from "@/components/live-kpi-row";
 import { PageHeader, SectionHeader, DashboardCard } from "@/components/ui";
 import { KpiCard, AgentStatusCard, ConversationList, RetailerTable, ContentList, AmazonInsightTable } from "@/components/domain";
 import { PipelineFunnel, TrendChart } from "@/components/charts";
@@ -36,6 +37,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       </section>
 
       )}
+
+      {live && d.liveKpis && <LiveKpiRow kpis={d.liveKpis} />}
 
       <OrchestratorCard brief={brief} />
 

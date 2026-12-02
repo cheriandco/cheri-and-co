@@ -23,17 +23,18 @@ vi.mock("@/lib/supabase/server", () => ({
       h.calls.push(call);
       let single = false;
       let window: [number, number] | null = null;
+      const inF: Record<string, unknown[]> = {};
       const q: Record<string, unknown> = {
         select: () => q,
         insert: () => { call.op = "insert"; return q; }, update: () => { call.op = "update"; return q; }, upsert: () => { call.op = "upsert"; return q; }, delete: () => { call.op = "delete"; return q; },
         eq: (k: string, v: unknown) => { call.eq[k] = v; return q; },
-        in: () => q, gte: () => q, not: () => q, order: () => q, limit: () => q, is: () => q, neq: () => q, lte: () => q, or: () => q,
+        in: (k: string, v: unknown[]) => { inF[k] = v; return q; }, gte: () => q, not: () => q, order: () => q, limit: () => q, is: () => q, neq: () => q, lte: () => q, or: () => q,
         range: (a: number, b: number) => { window = [a, b]; return q; },
         single: () => { single = true; return q; }, maybeSingle: () => { single = true; return q; },
         then: (resolve: (v: { data: unknown; error: unknown }) => void) => {
           const fault = h.fault?.(table);
           if (fault) return resolve({ data: null, error: fault });
-          let rows = (h.tables[table] ?? []).filter((r) => Object.entries(call.eq).every(([k, v]) => r[k] === v));
+          let rows = (h.tables[table] ?? []).filter((r) => Object.entries(call.eq).every(([k, v]) => r[k] === v) && Object.entries(inF).every(([k, vs]) => vs.includes(r[k])));
           if (window) rows = rows.slice(window[0], window[1] + 1);
           resolve({ data: single ? (rows[0] ?? null) : rows, error: null });
         },
@@ -126,12 +127,12 @@ const writes = () => h.calls.filter((c) => c.op !== "select");
 describe("the read-only service", () => {
   it("counts this organisation's enquiries and open B2C follow-ups only; other organisations' rows and other tasks never count", async () => {
     h.tables.enquiries = [dbEnquiry("new", 1), dbEnquiry("awaiting_approval", 2), dbEnquiry("closed", 3), dbEnquiry("new", 4, { org_id: OTHER })];
-    h.tables.tasks = [task("2026-11-01T00:00:00Z"), task("2099-01-01T00:00:00Z"), task("2026-11-01T00:00:00Z", { org_id: OTHER }), task("2026-11-01T00:00:00Z", { source: "B2B lead" }), task("2026-11-01T00:00:00Z", { status: "done" })];
+    h.tables.tasks = [task("2026-11-01T00:00:00Z"), task("2099-01-01T00:00:00Z"), task("2026-11-01T00:00:00Z", { org_id: OTHER }), task("2026-11-01T00:00:00Z", { source: "B2B lead" }), task("2026-11-01T00:00:00Z", { status: "done" }), task("2099-02-01T00:00:00Z", { status: "postponed" })];
     const s = readyOf(await getB2cEnquirySummary());
-    expect(s).toMatchObject({ total: 3, needingAction: 1, awaitingApproval: 1, capped: false, followUps: { open: 2, overdue: 1 } });
+    expect(s).toMatchObject({ total: 3, needingAction: 1, awaitingApproval: 1, capped: false, followUps: { open: 3, overdue: 1 } });
     expect(h.calls.filter((c) => c.table === "enquiries").every((c) => c.eq.org_id === ORG)).toBe(true);
     const t = h.calls.find((c) => c.table === "tasks")!;
-    expect(t.eq).toMatchObject({ org_id: ORG, source: "B2C enquiry", status: "open" });
+    expect(t.eq).toMatchObject({ org_id: ORG, source: "B2C enquiry" });
   });
   it("reads past the first page (100 per page) and stops at the 500-row limit, saying 'at least'", async () => {
     h.tables.enquiries = Array.from({ length: 130 }, (_, i) => dbEnquiry("new", i + 1));

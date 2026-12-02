@@ -73,6 +73,15 @@ export async function deny(permission: Permission, req?: Request): Promise<NextR
   return problem ? NextResponse.json({ error: problem }, { status: 403, headers: NO_STORE }) : null;
 }
 
+/** For a handler that writes more than one kind of record: the caller needs every one of the permissions. Returns the first refusal, or null. */
+export async function denyAll(permissions: readonly Permission[], req?: Request): Promise<NextResponse | null> {
+  for (const p of permissions) {
+    const denied = await deny(p, req);
+    if (denied) return denied;
+  }
+  return null;
+}
+
 /** Audit actor: the server-verified identity, never a value from the request. */
 export const actorOf = (user: AuthUser): string => user.email || user.id;
 

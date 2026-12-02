@@ -56,7 +56,7 @@ export function toTask(r: TaskRow, names: Map<string, string>, now = new Date())
   return {
     id: r.id, title: r.title, source: r.source, due: dueLabel(r.due_at, now), priority: asPriority(r.priority),
     assignee: (r.assignee_id && names.get(r.assignee_id)) || "Unassigned",
-    status: r.status === "done" || r.status === "postponed" ? r.status : "open", href: r.related_ref || "/tasks",
+    status: r.status === "done" || r.status === "postponed" ? r.status : "open", href: r.related_ref || "/tasks", dueAt: r.due_at,
   };
 }
 

@@ -7,6 +7,8 @@ import { Check, ChevronRight, Pencil, X } from "lucide-react";
 import { EmptyState, StatusBadge, Thumb, Avatar } from "./ui";
 import { AGENT_NAMES, STAGE_LABELS } from "@/lib/agents";
 import { STAGES } from "@/lib/validate";
+import { isOverdue } from "@/lib/overdue";
+import { isPendingTask } from "@/lib/task-rules";
 import { MAX_PREVIEW_LENGTH } from "@/lib/content-agent/render";
 import type { Approval, Deal, PipelineStage, Task } from "@/types";
 
@@ -162,7 +164,7 @@ export function TaskList({ initial, live = false }: { initial: Task[]; live?: bo
               <tr key={t.id} style={t.status === "done" ? { opacity: 0.55 } : undefined}>
                 <td className="primary" style={t.status === "done" ? { textDecoration: "line-through" } : undefined}>{t.title}</td>
                 <td data-label="Source" className="muted">{t.source}</td>
-                <td data-label="Due">{t.due}</td>
+                <td data-label="Due">{t.due}{isPendingTask(t) && isOverdue(t.dueAt) && <> <span className="badge danger" data-testid="task-overdue">Overdue</span></>}</td>
                 <td data-label="Priority"><StatusBadge status={t.priority} /></td>
                 <td data-label="Assignee">
                   {live ? t.assignee : (
@@ -175,7 +177,7 @@ export function TaskList({ initial, live = false }: { initial: Task[]; live?: bo
                 <td>
                   <div className="row wrap" style={{ gap: 6 }}>
                     <button className="btn sm" disabled={t.status === "done"} onClick={() => update(t.id, { status: "done" }, "Marked complete")}>Complete</button>
-                    <button className="btn sm" disabled={t.status !== "open"} onClick={() => update(t.id, { status: "postponed", due: "Postponed +1 day" }, "Postponed by a day")}>Postpone</button>
+                    <button className="btn sm" disabled={t.status !== "open"} onClick={() => update(t.id, { status: "postponed", due: "Postponed +1 day", dueAt: new Date((t.dueAt ? new Date(t.dueAt) : new Date()).getTime() + 86_400_000).toISOString() }, "Postponed by a day")}>Postpone</button>
                     <Link className="btn sm ghost" href={t.href}>Open <ChevronRight size={12} /></Link>
                   </div>
                 </td>

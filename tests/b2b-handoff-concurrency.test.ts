@@ -111,7 +111,7 @@ describe.skipIf(!MODULES)("B2B handoff against a real PostgreSQL (independent co
     connect = async () => { const c = new PgClient({ host: "127.0.0.1", port, user: "postgres", password: "local-test-only", database: "handoff", max: 1 }); await c.connect(); return c; };
     admin = await connect(); open.push(admin);
     await admin.query(stub);
-    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff"])
+    for (const m of ["20261101000000_foundation", "20261113000000_product_description_image", "20261114000000_b2c_enquiries", "20261115000000_b2b_lead_integrity", "20261116000000_b2b_lead_tasks", "20261117000000_b2b_lead_activities", "20261119000000_b2b_won_handoff", "20261121000000_customer_identity"])
       await admin.query(migration(m));
     await admin.query(`
       insert into auth.users (id, raw_user_meta_data) values ('${OWNER_A}','{}'),('${STAFF_A}','{}'),('${OWNER_B}','{}'),('${STAFF_B}','{}');

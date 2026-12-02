@@ -13,7 +13,9 @@ import type {
   Enquiry, EnquiryDetail, EnquiryFollowUp, EnquiryInput, EnquiryMessage, EnquiryStatus, MessageStatus, Page, ProductRecommendation, ReplyOutcome, EnquiryContext,
 } from "@/types/enquiry";
 import { aiRuntime } from "./content-ai";
-import { ctx, fail, liveLog, liveProduct, liveProducts } from "./live";
+import { customerIdentityConflict } from "./customer-conflict";
+import { ctx, fail, liveLog, liveProduct, liveProducts, recordEnquiryHistory } from "./live";
+import { followUpChangeText } from "@/lib/task-rules";
 import { toApproval, type ApprovalRow } from "./live-map";
 
 /** The enquiry tables do not exist yet (the migration has not been applied). The API answers 503. */
@@ -48,7 +50,7 @@ const NOT_LIVE = refuse("not_live", "Enquiries are available to signed-in live o
 
 /** Append-only history for one enquiry (agent_activity with ref_type "enquiry"). Best effort, like every activity line. The text never carries customer data. */
 async function note(supabase: Sb, orgId: string, userId: string, enquiryId: string, action: string): Promise<void> {
-  try { await supabase.from("agent_activity").insert({ org_id: orgId, agent: "b2c", action: action.slice(0, 500), ref_type: "enquiry", ref_id: enquiryId, actor_id: userId }); } catch { /* history is best effort */ }
+  await recordEnquiryHistory(supabase, orgId, userId, enquiryId, action); // one writer for the B2C routes and the Tasks page
 }
 
 async function loadEnquiry(supabase: Sb, orgId: string, id: string): Promise<EnquiryRow | null> {
@@ -89,8 +91,11 @@ export async function createEnquiry(input: EnquiryInput): Promise<B2cResult<{ en
   // One transaction in the database: the enquiry and its first message exist together or not at all, and a repeat of the same message is answered with the existing enquiry.
   const made = await supabase.rpc("create_b2c_enquiry", { p_org_id: orgId, p_source: input.source, p_customer_id: customerId, p_product_id: input.productId, p_subject: subject, p_message: input.message,
     p_customer: !customerId && input.customer ? input.customer : null });
+  // The database lookup and the identity trigger run under the same locks, so this should never fire; if it does, the answer is the shared one.
+  const identityClash = customerIdentityConflict(made.error);
+  if (identityClash) return refuse("duplicate", identityClash.message);
   check(made.error);
-  const res = made.data as { id: string; duplicate: boolean; customer_id: string | null; customer_created: boolean; customer_ambiguous: boolean } | null;
+  const res = made.data as { id: string; duplicate: boolean; customer_id: string | null; customer_created: boolean; customer_ambiguous: boolean; customer_possible_matches?: string[] } | null;
   if (!res) fail({ message: "Database request failed" });
   if (res.duplicate) return refuse("duplicate", "This enquiry was already logged a moment ago. Open the existing conversation instead.", undefined, res.id);
   // The customer was found or created by the database in the same transaction as the enquiry (under locks, so two simultaneous requests for one new person
@@ -391,8 +396,7 @@ export async function updateFollowUp(enquiryId: string, followUpId: string, patc
   if (up.error) fail(up.error);
   const row = ((up.data ?? []) as TaskRow[])[0];
   if (!row) return refuse("invalid_state", "The follow-up changed while it was being updated. Reload and try again.");
-  const what = patch.status === "done" ? "Completed the follow-up" : patch.status ? `Marked the follow-up ${patch.status}` : "Updated the follow-up";
-  await note(supabase, orgId, userId, enquiryId, what + (patch.dueDate ? ` (now due ${patch.dueDate})` : ""));
-  await liveLog({ agent: "b2c", action: `${what} for an enquiry` });
+  await note(supabase, orgId, userId, enquiryId, followUpChangeText({ status: patch.status, dueDate: patch.dueDate }));
+  await liveLog({ agent: "b2c", action: `${followUpChangeText({ status: patch.status })} for an enquiry` });
   return { ok: true, followUp: toFollowUp(row) };
 }

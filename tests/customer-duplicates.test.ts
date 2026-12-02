@@ -12,9 +12,18 @@ describe("findDuplicateCustomer: adding a customer", () => {
   it("finds the same email whatever the case or spacing", () => {
     expect(findDuplicateCustomer(all, { ...none, email: "  meera@example.COM " })).toEqual({ id: "c1", name: "Meera", field: "email" });
   });
-  it("finds the same phone number written another way (same last ten digits)", () => {
-    expect(findDuplicateCustomer(all, { ...none, phone: "098765 43210" })).toEqual({ id: "c1", name: "Meera", field: "phone" });
-    expect(findDuplicateCustomer(all, { ...none, phone: "(987) 654-3210" })?.field).toBe("phone");
+  it("finds the same phone number written another way when both carry the same country code", () => {
+    expect(findDuplicateCustomer(all, { ...none, phone: "+91 98765-43210" })).toEqual({ id: "c1", name: "Meera", field: "phone" });
+    expect(findDuplicateCustomer(all, { ...none, phone: "0091 (98765) 43210" })?.field).toBe("phone");
+  });
+  it("matches two numbers that both have no country code on their last ten digits", () => {
+    const local = [person("c9", "Local", { phone: "98765 43210" })];
+    expect(findDuplicateCustomer(local, { ...none, phone: "098765 43210" })?.field).toBe("phone");
+    expect(findDuplicateCustomer(local, { ...none, phone: "(987) 654-3210" })?.field).toBe("phone");
+  });
+  it("does not match automatically when only one number has a country code, or when the codes differ", () => {
+    expect(findDuplicateCustomer(all, { ...none, phone: "098765 43210" })).toBeNull(); // a person reviews it: see compareCustomers
+    expect(findDuplicateCustomer(all, { ...none, phone: "+44 98765 43210" })).toBeNull();
   });
   it("finds the same Instagram handle with or without the @ and in any case", () => {
     expect(findDuplicateCustomer(all, { ...none, instagram: "MEERA.styles" })).toEqual({ id: "c1", name: "Meera", field: "instagram" });

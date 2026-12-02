@@ -30,6 +30,10 @@ import { readStore, writableStore, type Store } from "./store";
 import { getAmazonSummary } from "./amazon-summary";
 import { amazonHeadline, type AmazonSummary } from "@/lib/amazon/summary";
 import { getB2cEnquirySummary } from "./b2c-summary";
+import { getOverdueTaskCount } from "./task-signals";
+import { b2cRecommendations, mergeRecommendations, operationalRecommendations } from "@/lib/orchestrator-recs";
+import { b2cReportSection, liveKpis, operationsReportSection, type OverviewInput } from "@/lib/live-overview";
+import { isHotLead, isPendingTask } from "@/lib/task-rules";
 import { b2cEnquiryHeadline, type B2cEnquirySummary } from "@/lib/b2c-summary";
 import type { Product, Order, OrderStatus,
   Activity, AgentKey, Approval, AuditEntry, Conversation, Customer, DashboardSummary, Deal, PipelineStage,
@@ -49,16 +53,24 @@ async function sampleOr<T>(empty: T, real: () => T | Promise<T>): Promise<T> {
 const RANGE_FACTOR: Record<string, number> = { today: 0.14, "7d": 1, "30d": 4.1, "90d": 11.5, custom: 1 };
 const SCALED = new Set(["b2c", "b2b", "opp", "content"]);
 
+/** The counts the live KPI row and the live reports share. Every read is read-only and failure-tolerant: a figure that cannot be read is null, never 0. */
+async function liveOverviewInput(store: Store): Promise<OverviewInput> {
+  const [enquiries, handoff, customers] = await Promise.all([getB2cEnquirySummary(), liveHandoffSummary(), liveCustomers().then((c) => c.length, () => null)]);
+  return { tasks: store.tasks, approvals: store.approvals, retailers: store.retailers, enquiries, awaitingHandoff: handoff?.awaiting ?? null, customers };
+}
+
 export async function getDashboardSummary(range = "7d"): Promise<DashboardSummary> {
   await tick();
   const store = await readStore();
   if (await isLiveOrg()) {
+    const overview = await liveOverviewInput(store);
     return {
       kpis: [], funnel: liveFunnel(store.deals), trend: { "7d": [], "30d": [], "90d": [] }, agents: [], enquiries: [], retailers: store.retailers.slice(0, 5), content: [], amazon: [],
       amazonLive: await getAmazonSummary(), // read-only; never throws, a failed read becomes a state the card shows
-      b2cLive: await getB2cEnquirySummary(), // read-only; never throws, same
+      b2cLive: overview.enquiries, // read-only; never throws, same
+      liveKpis: liveKpis(overview),
       approvals: store.approvals.filter((a) => a.status === "pending").slice(0, 3),
-      tasks: store.tasks.filter((t) => t.status === "open").slice(0, 4),
+      tasks: store.tasks.filter(isPendingTask).slice(0, 4),
     };
   }
   const f = RANGE_FACTOR[range] ?? 1;
@@ -327,8 +339,11 @@ export async function getLeadSource(leadId: string): Promise<string | null | und
 }
 
 export async function getReports(): Promise<ReportSection[]> {
-  // Live organisations get only the Sales section, computed from their delivered orders. Every other section is an illustrative sample.
-  if (await isLiveOrg()) return [await liveSalesReport()];
+  // Live organisations get Sales (from their delivered orders), B2C and Operations (counts of their own records). Every other section is an illustrative sample and is not shown.
+  if (await isLiveOrg()) {
+    const overview = await liveOverviewInput(await readStore());
+    return [await liveSalesReport(), b2cReportSection(overview.enquiries), operationsReportSection(overview)];
+  }
   await tick();
   const s = (label: string, seriesTitle: string, vals: number[], metrics: ReportSection["metrics"]): ReportSection => ({
     id: label.toLowerCase().replace(/[^a-z]+/g, "-"),
@@ -465,9 +480,21 @@ export async function addDiscoveredRetailer(id: string): Promise<AddLeadResult> 
 
 /* ---------- CRM & Sales Ops + Orchestrator ---------- */
 
+/** A live organisation's recommendations: the existing rules over its own records, plus the B2C enquiry and operational rules (src/lib/orchestrator-recs.ts).
+ *  The brief and the suggestion list both build them here, so "Create task" can always find what the brief showed. */
+function liveRecommendations(s: Store, enquiries: B2cEnquirySummary | null, awaitingHandoff: number | null, overdueTasks: number | null): Suggestion[] {
+  const base = buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: [] });
+  const extra = [...b2cRecommendations(enquiries), ...operationalRecommendations({ awaitingHandoff, overdueTasks })];
+  return mergeRecommendations(base, extra, new Set(s.tasks.filter(isPendingTask).map((t) => t.title)));
+}
+
 export async function getSuggestions(): Promise<Suggestion[]> {
   const s = await readStore();
-  return buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: (await isLiveOrg()) ? [] : m.amazonRows });
+  if (await isLiveOrg()) {
+    const [enquiries, handoff, overdue] = await Promise.all([getB2cEnquirySummary(), liveHandoffSummary(), getOverdueTaskCount()]);
+    return liveRecommendations(s, enquiries, handoff?.awaiting ?? null, overdue);
+  }
+  return buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: m.amazonRows });
 }
 
 /** Turns a suggestion into a task. The suggestion is rebuilt on the server, so the browser only names it. */
@@ -494,7 +521,7 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
     const handoff = await liveHandoffSummary();  // null when the handoff migration is not applied; the brief only reports it, a person does every handoff
     const amazon = await getAmazonSummary(); // read-only; a failed read is a state, never an exception
     const enquiries = await getB2cEnquirySummary(); // read-only; same
-    return liveBrief(s, await liveSocialPosts(), opps, logged, handoff?.awaiting ?? null, amazon, enquiries);
+    return liveBrief(s, await liveSocialPosts(), opps, logged, handoff?.awaiting ?? null, amazon, enquiries, await getOverdueTaskCount());
   }
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
   const hot = s.retailers.filter((r) => r.temperature === "HOT").length;
@@ -519,10 +546,10 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
 
 /** What the orchestrator can honestly say for a live organisation: approvals and tasks come from the database, and
  *  every other agent says it is not connected yet instead of quoting sample numbers. */
-function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number | null, loggedActivities: number | null = null, awaitingHandoff: number | null = null, amazon: AmazonSummary | null = null, enquiries: B2cEnquirySummary | null = null): OrchestratorBrief {
+function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number | null, loggedActivities: number | null = null, awaitingHandoff: number | null = null, amazon: AmazonSummary | null = null, enquiries: B2cEnquirySummary | null = null, overdueTasks: number | null = null): OrchestratorBrief {
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
-  const open = s.tasks.filter((t) => t.status === "open").length;
-  const hot = s.retailers.filter((r) => r.temperature === "HOT").length;
+  const open = s.tasks.filter(isPendingTask).length; // open or postponed: the same definition the B2B report uses
+  const hot = s.retailers.filter(isHotLead).length; // a won or lost retailer is not a lead to chase
   const negotiating = s.deals.filter((d) => d.stage === "negotiation").length;
   const hrefs: Record<AgentKey, string> = { b2c: "/b2c", b2b: "/b2b", amazon: "/amazon", content: "/content", crm: "/crm" };
   const headline = (key: AgentKey) =>
@@ -535,7 +562,7 @@ function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number |
   const agents = (Object.keys(hrefs) as AgentKey[]).map((key) => ({ key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key), headline: headline(key) }));
   return {
     agents,
-    recommendations: buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: [] }).slice(0, 5),
+    recommendations: liveRecommendations(s, enquiries, awaitingHandoff, overdueTasks),
     feed: s.activity.slice(0, 8),
     totals: { pending: s.approvals.filter((a) => a.status === "pending").length, openTasks: open, hotLeads: hot },
   };
