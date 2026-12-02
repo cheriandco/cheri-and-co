@@ -303,12 +303,58 @@ describe("slice 2: live customers, retailers and leads", () => {
     expect(insert.payload).toMatchObject({ org_id: ORG, name: "Asha", city: "Delhi" });
     expect(insert.payload).not.toHaveProperty("id");
   });
-  it("creating a retailer also creates its first lead at stage new", async () => {
-    h.calls.length = 0;
-    const res = await post("retailers", { business: "Moonlit Studio", location: "Jaipur" });
+  const created = (extra: Record<string, unknown> = {}) => ({ created: true,
+    retailer: { id: "r-new", business: "Moonlit Studio", location: "Jaipur", category: null, contact: null, email: null, phone: null, instagram: null, website: null, qualification: null, created_at: "2026-11-15T00:00:00Z" },
+    lead: { id: "l-new", retailer_id: "r-new", stage: "new", score: null, temperature: null, owner_id: null, last_activity_at: "2026-11-15T00:00:00Z", ...extra } });
+  it("creating a retailer creates it and its first lead in ONE database call (stage new, source manual), with the organisation taken from the session", async () => {
+    h.calls.length = 0; h.rpcCalls.length = 0; h.rpcResult = { data: created(), error: null };
+    const res = await post("retailers", { business: "Moonlit Studio", location: "Jaipur", org_id: "attacker-org" });
     expect(res.status).toBe(201);
+    expect((await res.json()).stage).toBe("new");
+    expect(h.rpcCalls).toHaveLength(1);
+    expect(h.rpcCalls[0]).toMatchObject({ fn: "create_retailer_with_lead", args: { p_org_id: ORG, p_business: "Moonlit Studio", p_location: "Jaipur", p_source: "manual" } });
+    expect(h.rpcCalls[0].args.p_id).toMatch(/^[0-9a-f-]{36}$/); // a fresh id per call, so a retry of the same call is a no-op in the database
+    expect(h.calls.filter((c) => c.op === "insert" && (c.table === "retailers" || c.table === "leads"))).toEqual([]); // no separate, non-atomic inserts
+  });
+  it("a lead source is validated and passed on; an unknown source is a 400 and writes nothing", async () => {
+    h.calls.length = 0; h.rpcCalls.length = 0; h.rpcResult = { data: created(), error: null };
+    expect((await post("retailers", { business: "A", source: "referral" })).status).toBe(201);
+    expect(h.rpcCalls[0].args.p_source).toBe("referral");
+    expect((await post("retailers", { business: "A", source: "carrier_pigeon" })).status).toBe(400);
+    expect((await post("retailers", { business: "A", source: 5 })).status).toBe(400);
+    expect(h.rpcCalls).toHaveLength(1);
+  });
+  it("before the migration is applied it falls back to the old two-step write, but refuses a source it cannot store", async () => {
+    h.calls.length = 0; h.rpcCalls.length = 0; h.rpcResult = { data: null, error: { code: "PGRST202", message: "Could not find the function public.create_retailer_with_lead in the schema cache" } };
+    expect((await post("retailers", { business: "Moonlit Studio" })).status).toBe(201);
     expect(h.calls.find((c) => c.table === "retailers" && c.op === "insert")!.payload).toMatchObject({ org_id: ORG, business: "Moonlit Studio" });
     expect(h.calls.find((c) => c.table === "leads" && c.op === "insert")!.payload).toMatchObject({ org_id: ORG, stage: "new" });
+    await expect(post("retailers", { business: "Moonlit Studio", source: "meta_ads" })).rejects.toThrow(/latest database update/);
+  });
+  it("a database refusal of the atomic create is an error, and a repeated id is a 409; nothing is half-saved", async () => {
+    h.calls.length = 0; h.rpcCalls.length = 0;
+    h.rpcResult = { data: null, error: { code: "23505", message: "conflict" } };
+    expect((await post("retailers", { business: "Dup" })).status).toBe(409);
+    h.rpcResult = { data: null, error: { code: "42501", message: "not authorized" } };
+    expect((await post("retailers", { business: "Dup" })).status).toBe(403);
+    expect(h.calls.filter((c) => c.op === "insert")).toEqual([]);
+  });
+  it("a stage move the database refuses (the transition matrix) is a 409 with its plain message; a lost reason is saved only with a move to lost", async () => {
+    h.calls.length = 0;
+    h.updateFault = (table) => (table === "leads" ? { code: "P0001", message: 'A lead cannot move from "lost" to "new".' } : null);
+    const { PATCH } = await import("@/app/api/[resource]/[id]/route");
+    const patch = (body: unknown) => PATCH(new Request(`https://app.test/api/leads/${L1}`, { method: "PATCH", headers: { host: "app.test", origin: "https://app.test", "content-type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ resource: "leads", id: L1 }) });
+    const res = await patch({ stage: "new" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe('A lead cannot move from "lost" to "new".');
+    h.updateFault = null; h.calls.length = 0;
+    expect((await patch({ stage: "lost", lostReason: "Chose a cheaper supplier" })).status).toBe(200);
+    expect(h.calls.find((c) => c.table === "leads" && c.op === "update")!.payload).toMatchObject({ stage: "lost", lost_reason: "Chose a cheaper supplier" });
+    h.calls.length = 0;
+    await patch({ stage: "won", lostReason: "ignored for a won lead" });
+    expect(h.calls.find((c) => c.table === "leads" && c.op === "update")!.payload).not.toHaveProperty("lost_reason");
+    expect((await patch({ stage: "lost", lostReason: "x".repeat(501) })).status).toBe(400);
+    expect((await patch({ stage: "lost", lostReason: 7 })).status).toBe(400);
   });
   it("rejects invalid input with 400 and writes nothing", async () => {
     h.calls.length = 0;
@@ -1063,5 +1109,78 @@ describe("a post is approved only when a human approval raised for that very pos
     expect((await postAction(POST1, "submit")).status).toBe(200);
     const made = h.calls.find((c) => c.table === "approvals" && c.op === "insert")!;
     expect((made.payload as { meta: { postId: string } }).meta.postId).toBe(POST1);
+  });
+});
+
+/* ---------- B2C completion: a customer added or edited by hand cannot duplicate another's email, phone or Instagram handle ---------- */
+describe("customers added or edited by hand: duplicates are refused", () => {
+  const C2 = "12121212-1212-4212-8212-121212121212";
+  const patchCustomer = (id: string, body: unknown) => patchResource(jreq("PATCH", `https://app.test/api/customers/${id}`, body), { params: Promise.resolve({ resource: "customers", id }) });
+  const writesToCustomers = () => h.calls.filter((c) => c.table === "customers" && (c.op === "insert" || c.op === "update"));
+  beforeEach(() => {
+    seedPipeline();
+    h.tables.customers = [
+      { id: C1, org_id: ORG, name: "Meera", instagram: "@meera.styles", phone: "+91 98765 43210", email: "Meera@Example.com", city: "Pune", interests: ["saree"], created_at: stamp },
+      { id: C2, org_id: ORG, name: "Ravi", instagram: null, phone: null, email: "ravi@example.com", city: "Delhi", interests: [], created_at: stamp },
+      { id: C_OTHER, org_id: "other-org", name: "Elsewhere", instagram: null, phone: null, email: "elsewhere@example.com", city: null, interests: null, created_at: stamp },
+    ];
+    h.calls.length = 0;
+  });
+
+  it("adding a customer with an existing email (any case) is a 409 that names the customer, and nothing is written", async () => {
+    const res = await post("customers", { name: "Meera D", email: "MEERA@example.com" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("Meera already has this email address. Open that customer instead of saving a duplicate.");
+    expect(writesToCustomers()).toEqual([]);
+  });
+  it("adding a customer with an existing phone number in another format is a 409", async () => {
+    const res = await post("customers", { name: "Someone", phone: "098765 43210" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("phone number");
+    expect(writesToCustomers()).toEqual([]);
+  });
+  it("adding a customer with an existing Instagram handle is a 409", async () => {
+    const res = await post("customers", { name: "Someone", instagram: "MEERA.styles" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("Instagram handle");
+  });
+  it("a new person, and a name that only matches another customer's name, are added", async () => {
+    expect((await post("customers", { name: "Asha", email: "asha@example.com" })).status).toBe(201);
+    expect((await post("customers", { name: "Meera", city: "Goa" })).status).toBe(201);
+    expect(writesToCustomers().filter((c) => c.op === "insert")).toHaveLength(2);
+  });
+  it("another organisation's customer never counts as a duplicate", async () => {
+    expect((await post("customers", { name: "Elsie", email: "elsewhere@example.com" })).status).toBe(201);
+  });
+  it("the duplicate check reads only this organisation's customers", async () => {
+    await post("customers", { name: "Asha", email: "asha@example.com" });
+    const reads = h.calls.filter((c) => c.table === "customers" && c.op === "select");
+    expect(reads.length).toBeGreaterThan(0);
+    for (const c of reads) expect(c.eq.org_id).toBe(ORG);
+  });
+  it("CSV import saves rows through the service without this check (the import has already checked the file)", async () => {
+    const saved = await createCustomer({ name: "Imported", email: "ravi@example.com", phone: null, instagram: null, city: null, interests: [] }, { quiet: true });
+    expect(saved?.name).toBe("Imported");
+    expect(writesToCustomers().filter((c) => c.op === "insert")).toHaveLength(1);
+  });
+
+  it("editing a customer to another customer's email is a 409 and nothing is changed", async () => {
+    const res = await patchCustomer(C2, { name: "Ravi", email: "meera@example.com", city: "Delhi" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("Meera already has this email address");
+    expect(writesToCustomers()).toEqual([]);
+  });
+  it("editing other details of a customer, with contact details unchanged, is saved", async () => {
+    const res = await patchCustomer(C1, { name: "Meera", email: "meera@example.com", phone: "+91 98765 43210", instagram: "@meera.styles", city: "Mumbai" });
+    expect(res.status).toBe(200);
+    expect(writesToCustomers().filter((c) => c.op === "update")).toHaveLength(1);
+  });
+  it("a customer who already shares a detail with another (recorded before this check) can still be edited", async () => {
+    h.tables.customers![1] = { ...h.tables.customers![1], email: "meera@example.com" };
+    const res = await patchCustomer(C2, { name: "Ravi K", email: "meera@example.com", city: "Delhi" });
+    expect(res.status).toBe(200);
+  });
+  it("editing a customer who does not exist is still a 404", async () => {
+    expect((await patchCustomer("99999999-9999-4999-8999-999999999990", { name: "Nobody", email: "meera@example.com" })).status).toBe(404);
   });
 });

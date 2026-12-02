@@ -9,8 +9,10 @@ import { findProhibitedClaims } from "@/lib/content-agent/claims";
 import { LEDGER_PREFIX } from "@/lib/ai/limits";
 import { renderPostForApproval, toView } from "@/lib/social/posts";
 import { liveFollowUpDraft } from "@/lib/agent-logic";
+import { scoreRetailer } from "@/lib/b2b-scoring";
+import { duplicateMessage, findDuplicateCustomer } from "@/lib/customer-duplicates";
 import { b2cFollowUpDraft, findOpportunities, type Opportunity } from "@/lib/b2c-opportunities";
-import type { CustomerInput, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
+import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
 import type { Activity, AgentKey, Approval, ApprovalStatus, AuditEntry, Customer, Deal, Order, OrderStatus, PipelineStage, Product, Retailer, Task } from "@/types";
 import type { ReportSection } from "@/types";
 import type { SocialPost, SocialPostInput, SocialPostView } from "@/types/social";
@@ -22,8 +24,10 @@ import type { Store } from "./store";
 
 export class LiveError extends Error {}
 
-/** `quiet`: skip the per-record activity line. Used by CSV import, which writes one summary line instead. */
-export interface WriteOptions { quiet?: boolean }
+/** `quiet`: skip the per-record activity line. Used by CSV import, which writes one summary line instead.
+ *  `rejectDuplicates`: refuse a customer who shares an email, phone or Instagram handle with another (409). Set by the forms and the API;
+ *  CSV import does not set it because it has already checked the whole file the same way. */
+export interface WriteOptions { quiet?: boolean; rejectDuplicates?: boolean }
 
 /** One activity line for a whole CSV import. */
 export async function liveImportLog(resource: string, created: number): Promise<void> {
@@ -112,6 +116,8 @@ export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "stat
   if (!Object.keys(change).length) return null;
   const { data, error } = await supabase.from("tasks").update(change).eq("org_id", orgId).eq("id", id)
     .select("id, title, source, due_at, priority, status, assignee_id, related_ref");
+  // Reopening a lead follow-up while another of the same kind is pending hits the one-pending-per-lead-and-trigger index (B-3 migration).
+  if (error?.code === "23505") throw new ConflictError("Another pending follow-up of this kind already exists for the lead");
   if (error) fail(error);
   const row = ((data ?? []) as TaskRow[])[0];
   return row ? toTask(row, new Map()) : null;
@@ -209,6 +215,10 @@ async function purchaseCounts(supabase: Awaited<ReturnType<typeof ctx>>["supabas
   return out;
 }
 
+/** Every customer of the organisation, for the duplicate check. Read the same way the Customers page reads them. */
+const allCustomerRows = (supabase: Awaited<ReturnType<typeof ctx>>["supabase"], orgId: string) =>
+  allRows<CustomerRow>((from, to) => supabase.from("customers").select(CUSTOMER_COLS).eq("org_id", orgId).order("created_at", { ascending: false }).order("id").range(from, to));
+
 export async function liveCustomers(): Promise<Customer[]> {
   const { supabase, orgId } = await ctx();
   const rows = await allRows<CustomerRow>((from, to) => supabase.from("customers").select(CUSTOMER_COLS).eq("org_id", orgId)
@@ -229,6 +239,10 @@ export async function liveCustomer(id: string): Promise<Customer | null> {
 
 export async function liveCreateCustomer(input: CustomerInput, opts: WriteOptions = {}): Promise<Customer> {
   const { supabase, orgId } = await ctx();
+  if (opts.rejectDuplicates) {
+    const clash = findDuplicateCustomer(await allCustomerRows(supabase, orgId), input);
+    if (clash) throw new ConflictError(duplicateMessage(clash));
+  }
   const { data, error } = await supabase.from("customers").insert({ org_id: orgId, ...input }).select(CUSTOMER_COLS).single();
   if (error) fail(error);
   if (!opts.quiet) await liveLog({ agent: "crm", action: `Added customer: ${input.name}` });
@@ -236,9 +250,15 @@ export async function liveCreateCustomer(input: CustomerInput, opts: WriteOption
 }
 
 /** Replaces the editable fields of a customer. null when the customer does not exist in this organisation. */
-export async function liveUpdateCustomer(id: string, input: CustomerInput): Promise<Customer | null> {
+export async function liveUpdateCustomer(id: string, input: CustomerInput, opts: WriteOptions = {}): Promise<Customer | null> {
   if (!UUID.test(id)) return null;
   const { supabase, orgId } = await ctx();
+  if (opts.rejectDuplicates) {
+    const rows = await allCustomerRows(supabase, orgId);
+    const current = rows.find((r) => r.id === id);
+    const clash = current ? findDuplicateCustomer(rows, input, { id, current }) : null; // a missing customer falls through to "not found" below
+    if (clash) throw new ConflictError(duplicateMessage(clash));
+  }
   const { data, error } = await supabase.from("customers").update(input).eq("org_id", orgId).eq("id", id).select(CUSTOMER_COLS);
   if (error) fail(error);
   const row = ((data ?? []) as CustomerRow[])[0];
@@ -265,18 +285,53 @@ export async function liveRetailersAndDeals(): Promise<{ retailers: Retailer[]; 
   };
 }
 
-/** Creates the retailer and its first lead (stage "new"). If the lead insert fails the retailer is kept and shows as new. */
-export async function liveCreateRetailer(input: RetailerInput, opts: WriteOptions = {}): Promise<Retailer> {
-  const { supabase, orgId } = await ctx();
-  const { data, error } = await supabase.from("retailers").insert({ org_id: orgId, ...input }).select(RETAILER_COLS).single();
-  if (error) fail(error);
-  const retailer = data as RetailerRow;
-  const lead = await supabase.from("leads").insert({ org_id: orgId, retailer_id: retailer.id, stage: "new" }).select(LEAD_COLS).single();
-  if (!opts.quiet) await liveLog({ agent: "b2b", action: `Added retailer: ${input.business}` });
-  return toRetailer(retailer, lead.error ? undefined : (lead.data as LeadRow));
+/** Saves the score and temperature the retailer's saved details give, on its lead. Only those two columns are written: never the stage (a score never moves a
+ *  lead), and not last_activity_at. Nothing is written when the lead already holds the same values. Scoring is derived data, so a failure here never fails the
+ *  retailer write that triggered it: the lead simply stays as it was and is scored the next time the details are saved. */
+async function rescoreLead(supabase: Awaited<ReturnType<typeof ctx>>["supabase"], orgId: string, retailer: RetailerRow, lead: LeadRow | undefined): Promise<LeadRow | undefined> {
+  if (!lead) return lead;
+  const { score, temperature } = scoreRetailer(retailer);
+  if (lead.score === score && lead.temperature === temperature) return lead;
+  const { data, error } = await supabase.from("leads").update({ score, temperature }).eq("org_id", orgId).eq("id", lead.id).select(LEAD_COLS);
+  if (error) { console.error("[db] lead score not saved:", error.code ?? "no code", "|", String(error.message).slice(0, 200)); return lead; }
+  return ((data ?? []) as LeadRow[])[0] ?? lead;
 }
 
-/** Replaces the editable fields of a retailer. The lead (stage, score) is not touched. null when the retailer is not in this organisation. */
+/** The database function is not there yet (the B2B lead integrity migration has not been applied). */
+const rpcMissing = (e: { code?: string; message: string }) => e.code === "PGRST202" || e.code === "42883" || /could not find the function/i.test(e.message);
+
+/** Creates the retailer and its first lead (stage "new", source "manual" unless given; an explicit null stays unknown) in ONE database transaction (create_retailer_with_lead), so a failure
+ *  leaves neither. The id is made here, so a retry of this same call changes nothing. Until the migration is applied it falls back to the old two-step write
+ *  (the lead can then be missing, shown as a new retailer) and refuses any source other than "manual", which that older schema cannot store. */
+export async function liveCreateRetailer(input: RetailerInput, opts: WriteOptions & { source?: LeadSource | null } = {}): Promise<Retailer> {
+  const { supabase, orgId } = await ctx();
+  const source = opts.source === undefined ? "manual" : opts.source; // omitted = entered by hand; an explicit null (a CSV row with no source) stays unknown
+  const made = await supabase.rpc("create_retailer_with_lead", {
+    p_org_id: orgId, p_business: input.business, p_location: input.location, p_category: input.category, p_contact: input.contact, p_email: input.email,
+    p_phone: input.phone, p_instagram: input.instagram, p_website: input.website, p_qualification: input.qualification, p_source: source, p_id: crypto.randomUUID(),
+  });
+  let retailer: RetailerRow; let lead: LeadRow | undefined;
+  if (made.error) {
+    if (!rpcMissing(made.error)) {
+      if (made.error.code === "23505") throw new ConflictError("This retailer was already created");
+      fail(made.error);
+    }
+    if (source !== null && source !== "manual") throw new LiveError("Saving a lead source needs the latest database update, which has not been applied yet");
+    const { data, error } = await supabase.from("retailers").insert({ org_id: orgId, ...input }).select(RETAILER_COLS).single();
+    if (error) fail(error);
+    retailer = data as RetailerRow;
+    const first = await supabase.from("leads").insert({ org_id: orgId, retailer_id: retailer.id, stage: "new" }).select(LEAD_COLS).single();
+    lead = first.error ? undefined : (first.data as LeadRow);
+  } else {
+    const out = made.data as { retailer: RetailerRow; lead: LeadRow };
+    retailer = out.retailer; lead = out.lead;
+  }
+  lead = await rescoreLead(supabase, orgId, retailer, lead);
+  if (!opts.quiet) await liveLog({ agent: "b2b", action: `Added retailer: ${input.business}` });
+  return toRetailer(retailer, lead);
+}
+
+/** Replaces the editable fields of a retailer and re-scores its lead from the saved details (the stage is never touched). null when the retailer is not in this organisation. */
 export async function liveUpdateRetailer(id: string, input: RetailerInput): Promise<Retailer | null> {
   if (!UUID.test(id)) return null;
   const { supabase, orgId } = await ctx();
@@ -285,15 +340,20 @@ export async function liveUpdateRetailer(id: string, input: RetailerInput): Prom
   const row = ((data ?? []) as RetailerRow[])[0];
   if (!row) return null;
   const leads = await supabase.from("leads").select(LEAD_COLS).eq("org_id", orgId).eq("retailer_id", id).order("last_activity_at", { ascending: false }).limit(1);
+  const lead = await rescoreLead(supabase, orgId, row, leads.error ? undefined : ((leads.data ?? []) as LeadRow[])[0]);
   await liveLog({ agent: "b2b", action: `Updated retailer: ${input.business}` });
-  return toRetailer(row, leads.error ? undefined : ((leads.data ?? []) as LeadRow[])[0]);
+  return toRetailer(row, lead);
 }
 
-export async function liveMoveDeal(id: string, stage: PipelineStage): Promise<Deal | null> {
+/** Moves a lead to a stage. The database refuses a move the transition matrix does not allow (P0001, a plain message); that is a conflict, not a fault.
+ *  `lostReason` is saved only with a move to "lost" (the column exists once the B2B lead integrity migration is applied). */
+export async function liveMoveDeal(id: string, stage: PipelineStage, opts: { lostReason?: string | null } = {}): Promise<Deal | null> {
   if (!UUID.test(id)) return null;
   const { supabase, orgId } = await ctx();
-  const { data, error } = await supabase.from("leads").update({ stage, last_activity_at: new Date().toISOString() })
-    .eq("org_id", orgId).eq("id", id).select(LEAD_COLS);
+  const change: Record<string, unknown> = { stage, last_activity_at: new Date().toISOString() };
+  if (stage === "lost" && opts.lostReason) change.lost_reason = opts.lostReason;
+  const { data, error } = await supabase.from("leads").update(change).eq("org_id", orgId).eq("id", id).select(LEAD_COLS);
+  if (error?.code === "P0001") throw new ConflictError(error.message);
   if (error) fail(error);
   const lead = ((data ?? []) as LeadRow[])[0];
   if (!lead) return null;

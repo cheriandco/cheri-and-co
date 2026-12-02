@@ -1,6 +1,7 @@
 /** Pure mapping between database rows and the app's types. No I/O, so it is tested without a database.
  *  The database uses UUIDs, timestamps and enums; the UI types carry display strings such as "Today". */
 import { temperatureFor } from "@/lib/agent-logic";
+import { scoreRetailer } from "@/lib/b2b-scoring";
 import { ORDER_CHANNELS, ORDER_STATUSES } from "@/types";
 import type { ReportSection } from "@/types";
 import type { Activity, AgentKey, Approval, AuditEntry, Customer, Deal, Order, PipelineStage, Priority, Product, Retailer, Task, Temperature } from "@/types";
@@ -105,19 +106,21 @@ export function toRetailer(r: RetailerRow, lead?: LeadRow, now = new Date()): Re
   const score = lead?.score ?? 0;
   const stage = asStage(lead?.stage);
   const temperature: Temperature = lead?.temperature === "HOT" || lead?.temperature === "WARM" || lead?.temperature === "COLD" ? lead.temperature : temperatureFor(score);
+  const calc = scoreRetailer(r);
   return {
     id: r.id, business: r.business, location: r.location ?? "", category: r.category ?? "", score, temperature,
     status: stage.charAt(0).toUpperCase() + stage.slice(1), lastActivity: ago(lead?.last_activity_at ?? r.created_at, now),
     contact: r.contact ?? NOT_RECORDED, email: r.email ?? NOT_RECORDED, phone: r.phone ?? NOT_RECORDED,
     instagram: r.instagram ?? NOT_RECORDED, website: r.website ?? NOT_RECORDED, mapsUrl: mapsSearchUrl(r.business, r.location),
-    qualification: r.qualification ?? "", stage,
+    qualification: r.qualification ?? "", stage, leadId: lead?.id, lastActivityAt: lead?.last_activity_at,
+    scoring: { scored: lead?.score !== null && lead?.score !== undefined, computedScore: calc.score, computedTemperature: calc.temperature, earned: calc.earned, maximum: calc.maximum, factors: calc.factors },
   };
 }
 
 export function toDeal(l: LeadRow, r: RetailerRow, names: Map<string, string>, now = new Date()): Deal {
   return {
     id: l.id, retailerId: l.retailer_id, business: r.business, location: r.location ?? "", stage: asStage(l.stage),
-    score: l.score ?? 0, owner: (l.owner_id && names.get(l.owner_id)) || "Unassigned", updated: ago(l.last_activity_at, now),
+    score: l.score ?? 0, scored: l.score !== null && l.score !== undefined, owner: (l.owner_id && names.get(l.owner_id)) || "Unassigned", updated: ago(l.last_activity_at, now),
   };
 }
 

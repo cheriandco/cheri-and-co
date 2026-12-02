@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { CsvError, parseCsv, toCsv } from "@/lib/csv";
 import { analyseImport, EMPTY_CONTEXT, IMPORT_COLUMNS, IMPORT_RESOURCES, MAX_IMPORT_ROWS, templateCsv, type ImportContext } from "@/lib/import";
+import { LEAD_SOURCES, parseLeadSource, parseLostReason } from "@/lib/validate";
 
 describe("parseCsv", () => {
   it("reads plain rows with LF, CRLF and CR endings, and a byte-order mark", () => {
@@ -104,6 +105,38 @@ describe("retailers", () => {
     const ctx: ImportContext = { ...EMPTY_CONTEXT, retailers: [{ id: "r1", business: "Aurelia Boutique", location: "Pune", email: "Not recorded", phone: "Not recorded" }, { id: "r2", business: "Zari", location: "", email: "z@z.com", phone: "Not recorded" }] };
     const csv = `${H}aurelia boutique,PUNE,,,,,,,\nAurelia Boutique,Mumbai,,,,,,,\nOther,,,,Z@Z.com,,,,\nNo Email One,,,,,,,,\nNo Email Two,,,,,,,,\n`;
     expect(status(csv, "retailers", ctx)).toEqual(["duplicate", "valid", "duplicate", "valid", "valid"]);
+  });
+});
+
+describe("retailers: lead source (B2B lead integrity)", () => {
+  const H = "business,location,source\n";
+  it("accepts every listed source in any case, leaves a blank or missing source unknown (NULL, never manual), and refuses an unknown value", () => {
+    const a = analyseImport("retailers", `${H}A,Pune,referral\nB,Pune,META_ADS\nC,Pune,\nD,Pune,carrier_pigeon\n`);
+    expect(a.report.rows.map((r) => r.status)).toEqual(["valid", "valid", "valid", "invalid"]);
+    expect(a.valid.map((v) => (v.parsed as { source: string | null }).source)).toEqual(["referral", "meta_ads", null]);
+    expect(a.report.rows[3].errors[0]).toMatch(/Source must be one of/);
+    const old = analyseImport("retailers", "business,location\nOld format,Pune\n"); // a file made before the source column existed still imports
+    expect(old.report.headerErrors).toEqual([]);
+    expect((old.valid[0].parsed as { source: string | null }).source).toBeNull();
+    expect(analyseImport("retailers", `${H}M,Pune,manual\n`).valid.map((v) => (v.parsed as { source: string | null }).source)).toEqual(["manual"]); // manual only when the file says so
+  });
+  it("the source is not part of the duplicate keys: the same shop from two sources is still a duplicate", () => {
+    expect(status(`${H}Aurelia,Pune,referral\naurelia,PUNE,website\n`, "retailers").slice(0, 2)).toEqual(["valid", "duplicate"]);
+  });
+});
+
+describe("lead source and lost reason parsing", () => {
+  it("parseLeadSource: blank is manual, listed values pass, anything else is invalid", () => {
+    expect(parseLeadSource(undefined)).toBe("manual"); expect(parseLeadSource("")).toBe("manual"); expect(parseLeadSource(null)).toBe("manual");
+    for (const s of LEAD_SOURCES) expect(parseLeadSource(s)).toBe(s);
+    expect(parseLeadSource(" Website ")).toBe("website");
+    for (const bad of ["tiktok", 5, {}, ["referral"]]) expect(parseLeadSource(bad)).toBeUndefined();
+  });
+  it("parseLostReason: blank is null, text up to 500 characters passes, longer or non-text is invalid", () => {
+    expect(parseLostReason(undefined)).toBeNull(); expect(parseLostReason("  ")).toBeNull();
+    expect(parseLostReason(" Too expensive ")).toBe("Too expensive");
+    expect(parseLostReason("x".repeat(500))).toHaveLength(500);
+    expect(parseLostReason("x".repeat(501))).toBeUndefined(); expect(parseLostReason(3)).toBeUndefined();
   });
 });
 

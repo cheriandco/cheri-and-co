@@ -4,6 +4,8 @@ import { isLiveOrg } from "@/lib/auth/access";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
 import { getProduct } from "@/services";
+import { getProductListingLinks } from "@/services/amazon-summary";
+import { AmazonListingCell, AmazonListingUnavailable } from "@/components/amazon-listing-link";
 import { ProductForm } from "@/components/product-form";
 import { PageHeader, DashboardCard, Money, SectionHeader, StatusBadge } from "@/components/ui";
 
@@ -16,6 +18,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const p = await getProduct(id);
   if (!p) notFound();
   const canWrite = can((await getAuthUser())?.role, "products:write");
+  const amazon = await getProductListingLinks([p]); // read-only SKU match against the synced Amazon listings
   return (
     <div className="stack">
       <PageHeader eyebrow={p.category || "Catalogue"} title={p.name} subtitle={p.sku} actions={<StatusBadge status={p.status} />} />
@@ -32,6 +35,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
             <dt className="muted">Price</dt><dd>{p.price === null ? "Not set" : <Money value={p.price} />}</dd>
             <dt className="muted">Stock</dt><dd>{p.stock ?? "Not set"}</dd>
             <dt className="muted">Channels</dt><dd>{p.channels.length ? p.channels.map((c) => <span className="tag" key={c}>{c}</span>) : "None"}</dd>
+            <dt className="muted">Amazon listing</dt><dd>{amazon?.state === "ready" ? <AmazonListingCell match={amazon.links[p.id]} /> : <AmazonListingUnavailable state={amazon?.state ?? "unavailable"} />}</dd>
           </dl>
         </DashboardCard>
         {canWrite && (

@@ -41,7 +41,7 @@ export async function runImport(resource: ImportResource, csv: string): Promise<
       const p = row.parsed;
       const quiet = { quiet: true };
       const saved = p.resource === "customers" ? await createCustomer(p.input, quiet)
-        : p.resource === "retailers" ? await createRetailer(p.input, quiet)
+        : p.resource === "retailers" ? await createRetailer(p.input, { ...quiet, source: p.source })
         : p.resource === "tasks" ? await createTask({ ...p.input, assignee: "Unassigned" }, undefined, quiet)
         : await createOrder(p.input, quiet);
       if (saved) created++; else failed.push({ line: row.line, label: row.label, error: "Not saved." });

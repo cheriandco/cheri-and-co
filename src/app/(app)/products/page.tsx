@@ -4,6 +4,8 @@ import { isLiveOrg } from "@/lib/auth/access";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
 import { getProducts } from "@/services";
+import { getProductListingLinks } from "@/services/amazon-summary";
+import { AmazonListingCell } from "@/components/amazon-listing-link";
 import { ProductForm } from "@/components/product-form";
 import { ProductRowActions } from "@/components/product-row-actions";
 import type { Product } from "@/types";
@@ -17,6 +19,7 @@ export default async function ProductsPage() {
   const canWrite = live && can(role, "products:write");
   const canDelete = live && can(role, "products:delete");
   const products = await getProducts();
+  const amazon = live ? await getProductListingLinks(products) : null; // read-only SKU match; null for the demo
   return (
     <div className="stack">
       <PageHeader eyebrow="Catalogue" title="Products" subtitle="The product library that feeds your Brand Brain, content and Amazon listings." />
@@ -32,6 +35,7 @@ export default async function ProductsPage() {
             { header: "Stock", cell: (p) => <span className="num">{p.stock ?? "—"}</span> },
             { header: "Channels", cell: (p) => p.channels.map((c) => <span className="tag" key={c}>{c}</span>) },
             { header: "Status", cell: (p) => <StatusBadge status={p.status} /> },
+            ...(amazon?.state === "ready" ? [{ header: "Amazon listing", cell: (p: Product) => <AmazonListingCell match={amazon.links[p.id]} compact /> }] : []),
             ...(canWrite || canDelete ? [{ header: "Actions", cell: (p: Product) => <ProductRowActions id={p.id} name={p.name} canEdit={canWrite} canDelete={canDelete} /> }] : []),
           ]}
         />

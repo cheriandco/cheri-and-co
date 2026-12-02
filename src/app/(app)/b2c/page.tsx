@@ -8,9 +8,13 @@ import { getActionLinks, getB2cOpportunities, getConversations } from "@/service
 import { classifyIntent } from "@/lib/b2c-agent";
 import { suggestedReplyFor } from "@/lib/agent-logic";
 import { QueueButton } from "@/components/agent-actions";
-import { PageHeader, DashboardCard, SectionHeader, FilterBar, EmptyState, Avatar, StatusBadge, SimBadge } from "@/components/ui";
+import { PageHeader, DashboardCard, SectionHeader, FilterBar, EmptyState, Avatar, StatusBadge, SimBadge, Tabs } from "@/components/ui";
 import { ConversationList } from "@/components/domain";
 import { B2CAgentPanel } from "@/components/b2c-agent-panel";
+import { EnquiryWorkspace, NewEnquiryForm } from "@/components/enquiry-panels";
+import { PurchaseIntentBadge } from "@/components/enquiry-reading";
+import { PAGE_SIZE, SOURCE_LABELS, STATUS_FILTERS, STATUS_LABELS, STATUS_TONE, clipLine, readEnquiryFilters, whenText } from "@/lib/b2c-ui";
+import { getEnquiryList, getEnquiryPage } from "@/services/b2c-view";
 
 export const metadata: Metadata = { title: "B2C Sales" };
 
@@ -19,13 +23,12 @@ const OPTIONS = [
   { id: "needs_human", label: "Needs human" }, { id: "resolved", label: "Resolved" },
 ];
 
-/** A real organisation: opportunities from its own saved customers and orders. No sample conversations, nothing is sent. */
-async function LiveB2C() {
+/** Opportunities tab: customers worth a follow-up, from the organisation's own saved customers and orders. Nothing is sent. */
+async function Opportunities() {
   const canQueue = can((await getAuthUser())?.role, "agents:run");
   const [opps, links] = await Promise.all([getB2cOpportunities(), getActionLinks()]);
   return (
     <div className="stack">
-      <PageHeader eyebrow="B2C Sales Agent" title="B2C Sales" subtitle="Customers worth a follow-up, found from your saved orders. A person reviews and sends every message." />
       <DashboardCard tint>
         <p style={{ margin: 0, fontWeight: 500 }}>{CONSENT_WARNING}</p>
         <p className="muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
@@ -60,8 +63,79 @@ async function LiveB2C() {
   );
 }
 
-export default async function B2CPage({ searchParams }: { searchParams: Promise<{ status?: string; c?: string }> }) {
-  if (await isLiveOrg()) return <LiveB2C />;
+const TABS = [{ id: "enquiries", label: "Enquiries" }, { id: "opportunities", label: "Follow-up opportunities" }];
+const SETUP_HINT = "The database migrations for enquiries have not been applied yet, so there is nothing to show. Nothing is lost: apply them (see docs/B2C_SALES_AGENT.md) and this screen starts working.";
+
+/** The enquiry list: newest activity first, a status filter and paging, all kept in the URL. */
+async function EnquiryList({ q, canWrite }: { q: { status?: string; offset?: string }; canWrite: boolean }) {
+  const filters = readEnquiryFilters(q);
+  const view = await getEnquiryList(filters);
+  const keep = (extra: Record<string, string>) => new URLSearchParams({ ...(filters.status === "all" ? {} : { status: filters.status }), ...extra }).toString();
+  return (
+    <div className="stack">
+      {canWrite && <NewEnquiryForm />}
+      <DashboardCard flush>
+        <div style={{ padding: "22px 22px 0" }}>
+          <SectionHeader title="Customer enquiries" />
+          <FilterBar base="/b2c" param="status" options={STATUS_FILTERS} active={filters.status} />
+        </div>
+        {view?.state === "not_set_up" && <EmptyState title="Enquiries are not set up yet" hint={SETUP_HINT} />}
+        {view?.state === "unavailable" && <EmptyState title="Enquiries are unavailable right now" hint="The list could not be read. Please try again in a moment." />}
+        {view?.state === "ready" && (view.items.length === 0
+          ? <EmptyState title={filters.status === "all" ? "No enquiries logged yet" : `No ${STATUS_LABELS[filters.status].toLowerCase()} enquiries`} hint={canWrite ? "Log the first enquiry above." : "Enquiries logged by your team appear here."} />
+          : (
+            <div className="list" style={{ padding: "0 22px" }}>
+              {view.items.map((e) => (
+                <Link key={e.id} href={`/b2c?enquiry=${e.id}`} className="list-item">
+                  <div className="body">
+                    <div className="title">{clipLine(e.subject)}</div>
+                    <div className="sub">{e.customerName ?? "No customer linked"} · {SOURCE_LABELS[e.source]} · last activity {whenText(e.lastMessageAt)}</div>
+                  </div>
+                  <div className="meta"><PurchaseIntentBadge show={e.purchaseIntent} /> <span className={`badge ${STATUS_TONE[e.status]}`}>{STATUS_LABELS[e.status]}</span></div>
+                </Link>
+              ))}
+            </div>
+          ))}
+        {view?.state === "ready" && (filters.offset > 0 || view.page.hasMore) && (
+          <div className="row" style={{ gap: 12, padding: "14px 22px 20px" }}>
+            {filters.offset > 0 && <Link className="link" href={`/b2c?${keep(filters.offset - PAGE_SIZE > 0 ? { offset: String(filters.offset - PAGE_SIZE) } : {})}`}>← Newer</Link>}
+            {view.page.hasMore && <Link className="link" href={`/b2c?${keep({ offset: String(filters.offset + PAGE_SIZE) })}`}>Older →</Link>}
+          </div>
+        )}
+      </DashboardCard>
+    </div>
+  );
+}
+
+/** One enquiry. A missing, other-organisation or malformed id is "not found"; a missing migration or a failed read is said plainly. */
+async function EnquiryScreen({ id, canWrite }: { id: string; canWrite: boolean }) {
+  const view = await getEnquiryPage(id);
+  return (
+    <div className="stack">
+      <p style={{ margin: 0 }}><Link className="link" href="/b2c">← All enquiries</Link></p>
+      {view?.state === "ready" && <EnquiryWorkspace detail={view.detail} customer={view.customer} productName={view.productName} canWrite={canWrite} />}
+      {view?.state === "not_found" && <EmptyState title="Enquiry not found" hint="It may have been logged by another organisation, or the link is wrong." />}
+      {view?.state === "not_set_up" && <EmptyState title="Enquiries are not set up yet" hint={SETUP_HINT} />}
+      {view?.state === "unavailable" && <EmptyState title="This enquiry is unavailable right now" hint="It could not be read. Please try again in a moment." />}
+    </div>
+  );
+}
+
+/** A real organisation: enquiries (the working screens) and follow-up opportunities. No sample conversations; nothing is ever sent to a customer. */
+async function LiveB2C({ q }: { q: { status?: string; offset?: string; enquiry?: string; tab?: string } }) {
+  const canWrite = can((await getAuthUser())?.role, "enquiries:write");
+  const tab = q.tab === "opportunities" ? "opportunities" : "enquiries";
+  return (
+    <div className="stack">
+      <PageHeader eyebrow="B2C Sales Agent" title="B2C Sales" subtitle="Log customer enquiries, draft replies and follow up. A person reviews and sends every message; the app never contacts a customer." />
+      {!q.enquiry && <Tabs base="/b2c" tabs={TABS} active={tab} />}
+      {q.enquiry ? <EnquiryScreen id={q.enquiry} canWrite={canWrite} /> : tab === "enquiries" ? <EnquiryList q={q} canWrite={canWrite} /> : <Opportunities />}
+    </div>
+  );
+}
+
+export default async function B2CPage({ searchParams }: { searchParams: Promise<{ status?: string; c?: string; offset?: string; enquiry?: string; tab?: string }> }) {
+  if (await isLiveOrg()) return <LiveB2C q={await searchParams} />;
   const { status = "all", c } = await searchParams;
   const [all, links] = await Promise.all([getConversations(), getActionLinks()]);
   const rows = status === "all" ? all : all.filter((e) => e.status === status);

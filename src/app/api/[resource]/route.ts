@@ -1,7 +1,7 @@
 import { deny, errorResponse } from "@/lib/auth/access";
 import { NextResponse } from "next/server";
 import * as s from "@/services";
-import { isPriority, parseCustomerInput, parseOrderInput, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
+import { isPriority, parseCustomerInput, parseOrderInput, parseLeadSource, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
 
 /** Read-only collection endpoints share one handler; unknown resources 404. */
 const readers: Record<string, () => Promise<unknown>> = {
@@ -61,11 +61,13 @@ async function createRecord(resource: "customers" | "retailers" | "products" | "
   if (resource === "customers") {
     const input = parseCustomerInput(body);
     if (!input) return NextResponse.json({ error: "Invalid customer" }, { status: 400 });
-    const created = await s.createCustomer(input);
+    const created = await s.createCustomer(input, { rejectDuplicates: true });
     return created ? NextResponse.json(created, { status: 201 }) : NextResponse.json({ error: "Not found" }, { status: 404 });
   }
   const input = parseRetailerInput(body);
   if (!input) return NextResponse.json({ error: "Invalid retailer" }, { status: 400 });
-  const created = await s.createRetailer(input);
+  const source = parseLeadSource(body?.source);
+  if (!source) return NextResponse.json({ error: "Invalid lead source" }, { status: 400 });
+  const created = await s.createRetailer(input, { source });
   return created ? NextResponse.json(created, { status: 201 }) : NextResponse.json({ error: "Not found" }, { status: 404 });
 }

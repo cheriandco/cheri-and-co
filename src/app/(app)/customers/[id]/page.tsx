@@ -4,7 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
-import { getActivities, getConversations, getCustomer, getTasks } from "@/services";
+import { getActivities, getConversations, getCustomer, getCustomerHandoffs, getTasks } from "@/services";
 import { PageHeader, DashboardCard, SectionHeader, Avatar, StatusBadge, EmptyState } from "@/components/ui";
 import { ActivityTimeline } from "@/components/domain";
 import { RecordForm } from "@/components/record-form";
@@ -18,7 +18,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
   const canEdit = live && can((await getAuthUser())?.role, "pipeline:write");
   const customer = await getCustomer(id);
   if (!customer) notFound();
-  const [convos, tasks, activities] = await Promise.all([getConversations(), getTasks(), getActivities()]);
+  const [convos, tasks, activities, handoffs] = await Promise.all([getConversations(), getTasks(), getActivities(), getCustomerHandoffs(id)]);
   const mine = convos.filter((c) => c.customerId === id);
   const myTasks = tasks.filter((t) => t.href === `/customers/${id}`);
 
@@ -36,6 +36,12 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
               <dt>Interests</dt><dd>{customer.interests.map((i) => <span className="tag" key={i}>{i}</span>)}</dd>
             </dl>
           </DashboardCard>
+          {handoffs.length > 0 && (
+            <DashboardCard>
+              <SectionHeader title="From B2B leads" />
+              {handoffs.map((h) => <div key={h.handoffId} className="list-item"><div className="body"><div className="title"><Link className="link" href={`/retailers/${h.retailerId}`}>{h.business}</Link></div><div className="sub">Won lead handed off {new Date(h.at).toLocaleDateString("en-IN", { dateStyle: "medium" })}</div></div><StatusBadge status={h.status} /></div>)}
+            </DashboardCard>
+          )}
           {canEdit && (
             <DashboardCard>
               <SectionHeader title="Edit customer" />

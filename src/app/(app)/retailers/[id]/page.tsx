@@ -5,12 +5,14 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
-import { getActionLinks, getActivities, getRetailer, getTasks } from "@/services";
+import { getActionLinks, getActivities, getLeadSource, getRetailer, getTasks } from "@/services";
 import { followUpFor, qualificationFactors } from "@/lib/agent-logic";
 import { QueueButton } from "@/components/agent-actions";
 import { FactorList } from "@/components/agent-views";
-import { PageHeader, DashboardCard, SectionHeader, Score, SimBadge, StatusBadge } from "@/components/ui";
-import { ActivityTimeline } from "@/components/domain";
+import { PageHeader, DashboardCard, EmptyState, SectionHeader, SimBadge, StatusBadge } from "@/components/ui";
+import { ActivityTimeline, LeadScore, LeadTemperature } from "@/components/domain";
+import { LeadWorkspace } from "@/components/lead-panels";
+import { isUnscored, sourceLabel } from "@/lib/b2b-lead-ui";
 import { RecordForm } from "@/components/record-form";
 import { RETAILER_FIELDS } from "@/lib/forms";
 import { STAGE_LABELS } from "@/lib/agents";
@@ -27,13 +29,13 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
   const canQueue = live && can((await getAuthUser())?.role, "agents:run");
   const r = await getRetailer(id);
   if (!r) notFound();
-  const [tasks, activities, links] = await Promise.all([getTasks(), getActivities(), getActionLinks()]);
+  const [tasks, activities, links, source] = await Promise.all([getTasks(), getActivities(), getActionLinks(), getLeadSource(r.leadId ?? "")]);
   const follow = followUpFor(r);
   const myTasks = tasks.filter((t) => t.href === `/retailers/${id}`);
 
   return (
     <div className="stack">
-      <PageHeader eyebrow={r.category} title={r.business} subtitle={r.location} actions={<StatusBadge status={r.temperature} />} />
+      <PageHeader eyebrow={r.category} title={r.business} subtitle={r.location} actions={<LeadTemperature r={r} />} />
       <div className="grid two">
         <div className="stack">
           <DashboardCard>
@@ -61,7 +63,8 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
           <DashboardCard>
             <SectionHeader title="Qualification" />
             <dl className="kv">
-              <dt>Lead score</dt><dd><Score value={r.score} /></dd>
+              <dt>Lead score</dt><dd><LeadScore r={r} />{live && r.scoring && <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>{isUnscored(r) ? "Saved when the retailer details are next saved." : `${r.scoring.earned} of ${r.scoring.maximum} points`}</span>}</dd>
+              {live && <><dt>Temperature</dt><dd><LeadTemperature r={r} /></dd><dt>Source</dt><dd>{sourceLabel(source)}</dd></>}
               <dt>Pipeline stage</dt><dd>{STAGE_LABELS[r.stage]} · <Link className="link" href="/crm?tab=pipeline">Open board</Link></dd>
               <dt>Notes</dt><dd>{r.qualification}</dd>
             </dl>
@@ -70,6 +73,17 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
           <DashboardCard>
             <SectionHeader title="Qualification factors" extra={<SimBadge>SAMPLE · rule-based</SimBadge>} />
             <FactorList factors={qualificationFactors(r)} />
+          </DashboardCard>
+          )}
+          {live && r.scoring && (
+          <DashboardCard>
+            <SectionHeader title="Why this score" />
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+              {r.scoring.factors.map((f) => (
+                <li key={f.label}>{!f.measurable ? "–" : f.ok ? "✓" : "✗"} <b style={{ fontWeight: 500 }}>{f.label}</b> <span className="muted">· {f.measurable ? `${f.earned} of ${f.points} points. ` : ""}{f.note}</span></li>
+              ))}
+            </ul>
+            <p className="muted" style={{ fontSize: 12, margin: "10px 0 0" }}>{isUnscored(r) ? `Not scored yet. These details would give ${r.scoring.computedScore}.` : `${r.scoring.earned} of ${r.scoring.maximum} measurable points.`} Missing details earn nothing.</p>
           </DashboardCard>
           )}
           {(!live || canQueue) && (
@@ -82,6 +96,9 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
           )}
         </div>
         <div className="stack">
+          {live && r.leadId && <LeadWorkspace leadId={r.leadId} initialStage={r.stage} canWrite={!!canEdit} canCorrectHandoff={live && can((await getAuthUser())?.role, "handoff:correct")} />}
+          {live && !r.leadId && <DashboardCard><EmptyState title="No lead is linked to this retailer" hint="Tasks, interactions and the stage need a lead." /></DashboardCard>}
+          {!live && <>
           <DashboardCard>
             <SectionHeader title="Tasks" href="/tasks" />
             {myTasks.length ? myTasks.map((t) => <div key={t.id} className="list-item"><div className="body"><div className="title">{t.title}</div><div className="sub">{t.due}</div></div><StatusBadge status={t.status} /></div>) : <p className="muted">No open tasks.</p>}
@@ -90,6 +107,7 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
             <SectionHeader title="Activity timeline" />
             <ActivityTimeline items={activities.filter((a) => a.ref === id)} />
           </DashboardCard>
+          </>}
         </div>
       </div>
     </div>

@@ -19,6 +19,8 @@ export const PERMISSIONS = [
   "approvals:decide",
   /** Amazon Intelligence: connect and run synchronisation. Owner and admin only (it spends Amazon API quota). */
   "amazon:sync",
+  /** Correcting a won-lead handoff (B-7): owner and admin only, matching the database function (is_admin). */
+  "handoff:correct",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -36,6 +38,7 @@ const MATRIX: Record<Permission, readonly Role[]> = {
   "enquiries:write": WRITERS,
   "approvals:decide": ["owner", "admin", "approver"],
   "amazon:sync": ["owner", "admin"],
+  "handoff:correct": ["owner", "admin"],
 };
 
 export const isRole = (v: unknown): v is Role => typeof v === "string" && (ROLES as readonly string[]).includes(v);

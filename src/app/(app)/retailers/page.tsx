@@ -8,7 +8,7 @@ import { RetailerTable } from "@/components/domain";
 import { RecordForm } from "@/components/record-form";
 import { ImportPanel } from "@/components/import-panel";
 import { IMPORT_COLUMNS, templateCsv } from "@/lib/import";
-import { RETAILER_FIELDS } from "@/lib/forms";
+import { RETAILER_CREATE_FIELDS } from "@/lib/forms";
 
 export const metadata: Metadata = { title: "Retailers" };
 
@@ -21,7 +21,7 @@ export default async function RetailersPage() {
       {canWrite && (
         <DashboardCard>
           <SectionHeader title="Add a retailer" />
-          <RecordForm id="new-retailer" fields={RETAILER_FIELDS} endpoint="/api/retailers" method="POST" submitLabel="Add retailer" savedText="Retailer added to the pipeline." resetOnSave
+          <RecordForm id="new-retailer" fields={RETAILER_CREATE_FIELDS} endpoint="/api/retailers" method="POST" submitLabel="Add retailer" savedText="Retailer added to the pipeline." resetOnSave
             invalidHint="Check the fields: a business name is required, and the other fields must not be too long." />
         </DashboardCard>
       )}

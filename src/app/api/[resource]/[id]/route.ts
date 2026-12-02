@@ -1,7 +1,7 @@
 import { deny, errorResponse } from "@/lib/auth/access";
 import { NextResponse } from "next/server";
 import * as s from "@/services";
-import { isOrderStatus, isStage, parseCustomerInput, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
+import { isOrderStatus, isStage, parseCustomerInput, parseLostReason, parseProductInput, parseRetailerInput, readJson, str } from "@/lib/validate";
 
 type Ctx = { params: Promise<{ resource: string; id: string }> };
 
@@ -67,7 +67,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     const input = parseCustomerInput(body);
     if (!input) return NextResponse.json({ error: "Invalid customer" }, { status: 400 });
     try {
-      const customer = await s.updateCustomer(id, input);
+      const customer = await s.updateCustomer(id, input, { rejectDuplicates: true });
       return customer ? NextResponse.json(customer) : NextResponse.json({ error: "Not found" }, { status: 404 });
     } catch (e) { return errorResponse(e); }
   }
@@ -81,8 +81,10 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
   if (resource === "pipeline" || resource === "leads") {
     if (!isStage(body.stage)) return NextResponse.json({ error: "Invalid stage" }, { status: 400 });
+    const lostReason = parseLostReason(body.lostReason);
+    if (lostReason === undefined) return NextResponse.json({ error: "Invalid lost reason" }, { status: 400 });
     try {
-      const deal = await s.moveDeal(id, body.stage);
+      const deal = await s.moveDeal(id, body.stage, { lostReason });
       return deal ? NextResponse.json(deal) : NextResponse.json({ error: "Not found" }, { status: 404 });
     } catch (e) { return errorResponse(e); }
   }

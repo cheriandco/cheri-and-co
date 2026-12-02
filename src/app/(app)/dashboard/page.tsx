@@ -3,6 +3,8 @@ import type { Metadata } from "next";
 import { getCurrentUser, getDashboardSummary, getOrchestratorBrief } from "@/services";
 import { isLiveOrg } from "@/lib/auth/access";
 import { OrchestratorCard } from "@/components/agent-views";
+import { AmazonSummaryCard } from "@/components/amazon-summary-card";
+import { B2cEnquiryCard } from "@/components/b2c-enquiry-card";
 import { PageHeader, SectionHeader, DashboardCard } from "@/components/ui";
 import { KpiCard, AgentStatusCard, ConversationList, RetailerTable, ContentList, AmazonInsightTable } from "@/components/domain";
 import { PipelineFunnel, TrendChart } from "@/components/charts";
@@ -63,6 +65,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
         </>
       )}
+
+      {live && d.b2cLive && <B2cEnquiryCard summary={d.b2cLive} />}
+
+      {live && d.amazonLive && <AmazonSummaryCard summary={d.amazonLive} />}
 
       <section>
         <SectionHeader title="Awaiting your approval" href="/approvals" />

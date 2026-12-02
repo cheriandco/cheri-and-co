@@ -23,14 +23,19 @@ export function scoreCandidate(s: DiscoveryCandidate["signals"]): { score: numbe
 
 export const temperatureFor = (score: number): Temperature => (score >= 75 ? "HOT" : score >= 55 ? "WARM" : "COLD");
 
+/** The qualification rubric's patterns, shared with the live scoring in b2b-scoring.ts so the sample and live rules cannot drift apart. */
+export const JEWELLERY_CATEGORY = /jewel|accessor|boutique|gift|fashion|concept/i;
+export const METRO_LOCATION = /mumbai|delhi|bengaluru|pune|hyderabad|jaipur|kolkata|chennai/i;
+export const UNNAMED_CONTACT = /to be confirmed|unknown/i;
+
 export function qualificationFactors(r: Retailer): Factor[] {
-  const jewelleryCategory = /jewel|accessor|boutique|gift|fashion|concept/i.test(r.category);
-  const cityTier1 = /mumbai|delhi|bengaluru|pune|hyderabad|jaipur|kolkata|chennai/i.test(r.location);
+  const jewelleryCategory = JEWELLERY_CATEGORY.test(r.category);
+  const cityTier1 = METRO_LOCATION.test(r.location);
   return [
     { label: "Category fit", ok: jewelleryCategory, points: 30, note: jewelleryCategory ? `${r.category}, relevant to the range` : `${r.category}, weaker fit` },
     { label: "Location", ok: cityTier1, points: 20, note: cityTier1 ? "Major metro in the current focus" : "Smaller city, lower priority" },
     { label: "Instagram presence", ok: r.instagram.startsWith("@"), points: 15, note: r.instagram.startsWith("@") ? r.instagram : "No handle on record" },
-    { label: "Named contact", ok: !/to be confirmed|unknown/i.test(r.contact), points: 15, note: r.contact },
+    { label: "Named contact", ok: !UNNAMED_CONTACT.test(r.contact), points: 15, note: r.contact },
     { label: "Recent engagement", ok: !/days? ago/i.test(r.lastActivity) || r.lastActivity.startsWith("1 "), points: 20, note: `Last activity: ${r.lastActivity}` },
   ];
 }

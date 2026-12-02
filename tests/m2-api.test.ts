@@ -12,13 +12,21 @@ const h = vi.hoisted(() => ({
   /** Called for each insert; return an error to make that insert fail. */
   insertFault: null as null | ((table: string, n: number) => { code?: string; message: string } | null),
   inserts: 0,
+  rpcs: [] as { fn: string; args: Record<string, unknown> }[],
   updateFault: null as null | (() => { code?: string; message: string } | null),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: async () => ({
     auth: { getUser: async () => ({ data: { user: { id: "u1", email: "u1@test.invalid" } }, error: null }) },
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      h.rpcs.push({ fn, args });
+      if (fn !== "create_retailer_with_lead") return { data: null, error: null };
+      const fault = h.insertFault?.("retailers", ++h.inserts); // the retailer and its lead are one database transaction now: a fault fails both
+      if (fault) return { data: null, error: fault };
+      const retailer = { id: "new-r", business: args.p_business, location: args.p_location, category: null, contact: null, email: null, phone: null, instagram: null, website: null, qualification: null, created_at: "2026-11-15T00:00:00Z" };
+      return { data: { created: true, retailer, lead: { id: "new-l", retailer_id: "new-r", stage: "new", score: null, temperature: null, owner_id: null, last_activity_at: "2026-11-15T00:00:00Z", source: args.p_source } }, error: null };
+    },
     from: (table: string) => {
       const call: Call = { table, op: "select", eq: {} };
       h.calls.push(call);
@@ -70,7 +78,7 @@ beforeEach(() => {
   vi.stubEnv("AUTH_MODE", "required");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.invalid");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon-test");
-  h.calls.length = 0; h.insertFault = null; h.updateFault = null; h.inserts = 0;
+  h.calls.length = 0; h.rpcs.length = 0; h.insertFault = null; h.updateFault = null; h.inserts = 0;
   const blank = { phone: null, instagram: null, city: null, interests: null, created_at: stamp };
   const blankRetailer = { category: null, contact: null, email: null, phone: null, instagram: null, website: null, qualification: null, created_at: stamp };
   h.tables = {
@@ -114,12 +122,14 @@ describe("M2: editing customers and retailers", () => {
     expect(h.tables.customers.find((c) => c.id === C_OTHER)?.name).toBe("Not mine");
   });
 
-  it("edits a retailer's details without touching its lead, and keeps its stage and score", async () => {
+  it("edits a retailer's details and re-scores its lead from them, writing only score and temperature (the stage and activity date are never touched)", async () => {
     const res = await patchRes("retailers", R1, { business: "Aurelia Boutique", location: "Mumbai", email: "shop@example.com" });
     expect(res.status).toBe(200);
-    expect(h.calls.some((c) => c.table === "leads" && c.op === "update")).toBe(false);
+    const leadUpdates = h.calls.filter((c) => c.table === "leads" && c.op === "update");
+    expect(leadUpdates).toHaveLength(1);
+    expect(Object.keys(leadUpdates[0].payload!).sort()).toEqual(["score", "temperature"]);
     expect(h.calls.find((c) => c.table === "retailers" && c.op === "update")!.payload).toMatchObject({ business: "Aurelia Boutique", location: "Mumbai", email: "shop@example.com", website: null });
-    expect(await res.json()).toMatchObject({ location: "Mumbai", stage: "negotiation", score: 82 });
+    expect(await res.json()).toMatchObject({ location: "Mumbai", stage: "negotiation", score: leadUpdates[0].payload!.score, temperature: leadUpdates[0].payload!.temperature });
   });
 
   it("invalid edits are 400 and a viewer is 403; the database is not written to in either case", async () => {
@@ -197,9 +207,18 @@ describe("M2: CSV import", () => {
   it("retailers: each valid row creates the retailer and its first lead, and an existing business in the same place is a duplicate", async () => {
     const out = await (await importCall("retailers", "business,location,email\nAurelia Boutique,Pune,\nNew Boutique,Goa,new@example.com\n", true)).json();
     expect(out).toMatchObject({ created: 1, report: { counts: { valid: 1, duplicate: 1 } } });
-    expect(inserts("retailers")).toHaveLength(1);
-    expect(inserts("leads")[0].payload).toMatchObject({ org_id: ORG, stage: "new" });
+    // one database call creates the retailer AND its first lead in a single transaction; no separate inserts are made from the application
+    expect(inserts("retailers")).toHaveLength(0); expect(inserts("leads")).toHaveLength(0);
+    expect(h.rpcs).toHaveLength(1);
+    expect(h.rpcs[0]).toMatchObject({ fn: "create_retailer_with_lead", args: { p_org_id: ORG, p_business: "New Boutique", p_location: "Goa", p_source: null } }); // no source column: unknown, NOT manual
     expect(inserts("agent_activity").map((c) => (c.payload as { action: string }).action)).toEqual(["Imported 1 retailers from a CSV file"]);
+  });
+
+  it("retailers: an explicit source in the file is saved with the lead; blank stays unknown; an invalid one rejects only that row", async () => {
+    const out = await (await importCall("retailers", "business,location,source\nRef Shop,Pune,referral\nBlank Shop,Goa,\nBad Shop,Delhi,carrier_pigeon\n", true)).json();
+    expect(out).toMatchObject({ created: 2, report: { counts: { valid: 2, invalid: 1 } } });
+    expect(h.rpcs.map((r) => [r.args.p_business, r.args.p_source])).toEqual([["Ref Shop", "referral"], ["Blank Shop", null]]);
+    expect(inserts("agent_activity").map((c) => (c.payload as { action: string }).action)).toEqual(["Imported 2 retailers from a CSV file"]);
   });
 
   it("tasks: validates priority and due, skips an OPEN task with the same title (but not a finished one), and saves the rest as manual tasks", async () => {

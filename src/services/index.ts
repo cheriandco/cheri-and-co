@@ -15,13 +15,22 @@ import { DISCOVERY_NOTE, discoveryCandidates, type DiscoveryCandidate } from "@/
 import { amazonActionFor, buildSuggestions, followUpEmail, scoreCandidate, suggestedReplyFor, temperatureFor, type Suggestion } from "@/lib/agent-logic";
 import { AGENT_NAMES, STAGE_LABELS } from "@/lib/agents";
 import { renderDraft } from "@/lib/content-agent/render";
-import type { CustomerInput, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
+import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
 import {
   liveCreateCustomer, liveCreateProduct, liveCreateRetailer, liveImportLog, liveQueueB2bFollowUp, liveQueueB2cFollowUp, liveB2cOpportunities, liveActionLinks, liveUpdateCustomer, liveUpdateRetailer, liveCreateSocialPost, liveCreateTask, liveCustomer, liveCustomers, liveDecideApproval,
   liveCreateOrder, liveMoveDeal, liveSalesReport, liveOrder, liveOrders, liveProduct, liveProducts, liveSocialPosts, liveSubmitContentApproval, liveSubmitSocialPost, liveUpdateOrderStatus, liveUpdateProduct, liveDeleteProduct, liveUpdateSocialPost, liveUpdateTask,
 } from "./live";
 import type { WriteOptions } from "./live";
+import { createStageFollowUp, leadStageOf } from "./b2b-followups";
+import { leadSource, pendingFollowUps } from "./b2b-lead-view";
+import type { ActivityInput } from "@/lib/b2b-activities";
+import { liveHandoffsForCustomer, liveHandoffSummary } from "./b2b-handoff";
+import { liveLeadActivities, liveRecordActivity, recentActivityCount, type TimelineEntry } from "./b2b-activities";
 import { readStore, writableStore, type Store } from "./store";
+import { getAmazonSummary } from "./amazon-summary";
+import { amazonHeadline, type AmazonSummary } from "@/lib/amazon/summary";
+import { getB2cEnquirySummary } from "./b2c-summary";
+import { b2cEnquiryHeadline, type B2cEnquirySummary } from "@/lib/b2c-summary";
 import type { Product, Order, OrderStatus,
   Activity, AgentKey, Approval, AuditEntry, Conversation, Customer, DashboardSummary, Deal, PipelineStage,
   ReportSection, Retailer, Task,
@@ -46,6 +55,8 @@ export async function getDashboardSummary(range = "7d"): Promise<DashboardSummar
   if (await isLiveOrg()) {
     return {
       kpis: [], funnel: liveFunnel(store.deals), trend: { "7d": [], "30d": [], "90d": [] }, agents: [], enquiries: [], retailers: store.retailers.slice(0, 5), content: [], amazon: [],
+      amazonLive: await getAmazonSummary(), // read-only; never throws, a failed read becomes a state the card shows
+      b2cLive: await getB2cEnquirySummary(), // read-only; never throws, same
       approvals: store.approvals.filter((a) => a.status === "pending").slice(0, 3),
       tasks: store.tasks.filter((t) => t.status === "open").slice(0, 4),
     };
@@ -277,8 +288,15 @@ export async function simulatePublishSocialPost(id: string): Promise<SocialResul
 }
 
 export async function getDeals(): Promise<Deal[]> { await tick(); return (await readStore()).deals; }
-export async function moveDeal(id: string, stage: PipelineStage): Promise<Deal | null> {
-  if (await isLiveOrg()) return liveMoveDeal(id, stage);
+/** Moves a deal to a stage. In a live organisation the database enforces the transition matrix (see the B2B lead integrity migration) and `lostReason` is stored with a move to "lost". */
+export async function moveDeal(id: string, stage: PipelineStage, opts: { lostReason?: string | null } = {}): Promise<Deal | null> {
+  if (await isLiveOrg()) {
+    const before = await leadStageOf(id);
+    const moved = await liveMoveDeal(id, stage, opts);
+    // A move INTO a new stage suggests the next follow-up (B-3). Never fails the move; does nothing until the follow-up migration is applied.
+    if (moved && before !== null && before !== stage) await createStageFollowUp(id, stage);
+    return moved;
+  }
   const d = (await writableStore()).deals.find((x) => x.id === id);
   if (!d) return null;
   d.stage = stage;
@@ -287,6 +305,25 @@ export async function moveDeal(id: string, stage: PipelineStage): Promise<Deal |
   const r = (await writableStore()).retailers.find((x) => x.id === d.retailerId);
   if (r) { r.stage = stage; r.lastActivity = "just now"; }
   return d;
+}
+
+/** A lead's sales activity history, newest first (live organisations only; null in demo mode or when the lead is not found). `includeStages` merges the stage changes,
+ *  each marked kind "stage_change" so they stay distinguishable from human interactions. */
+export async function getLeadActivities(leadId: string, opts: { includeStages?: boolean; limit?: number } = {}): Promise<TimelineEntry[] | null> {
+  return (await isLiveOrg()) ? liveLeadActivities(leadId, opts) : null;
+}
+/** Records a human activity on a lead (live organisations only). Nothing is sent to anyone. */
+export async function recordLeadActivity(leadId: string, input: ActivityInput) {
+  return (await isLiveOrg()) ? liveRecordActivity(leadId, input) : null;
+}
+
+/** Pending follow-up tasks per lead, for the lead list (live organisations only; empty otherwise or before the follow-up migration). */
+export async function getPendingFollowUps(): Promise<Record<string, { count: number; nextDue: string | null }>> {
+  return (await isLiveOrg()) ? Object.fromEntries(await pendingFollowUps()) : {};
+}
+/** Where a lead came from (live only): the stored source, null when never recorded, undefined when it cannot be known yet. */
+export async function getLeadSource(leadId: string): Promise<string | null | undefined> {
+  return (await isLiveOrg()) ? leadSource(leadId) : undefined;
 }
 
 export async function getReports(): Promise<ReportSection[]> {
@@ -453,7 +490,11 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
   const s = await readStore();
   if (await isLiveOrg()) {
     const opps = await liveB2cOpportunities().then((o) => o.length, () => null); // a failure here must not take the dashboard down
-    return liveBrief(s, await liveSocialPosts(), opps);
+    const logged = await recentActivityCount(7); // null when the activity table is not set up or unreadable
+    const handoff = await liveHandoffSummary();  // null when the handoff migration is not applied; the brief only reports it, a person does every handoff
+    const amazon = await getAmazonSummary(); // read-only; a failed read is a state, never an exception
+    const enquiries = await getB2cEnquirySummary(); // read-only; same
+    return liveBrief(s, await liveSocialPosts(), opps, logged, handoff?.awaiting ?? null, amazon, enquiries);
   }
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
   const hot = s.retailers.filter((r) => r.temperature === "HOT").length;
@@ -478,7 +519,7 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
 
 /** What the orchestrator can honestly say for a live organisation: approvals and tasks come from the database, and
  *  every other agent says it is not connected yet instead of quoting sample numbers. */
-function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number | null): OrchestratorBrief {
+function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number | null, loggedActivities: number | null = null, awaitingHandoff: number | null = null, amazon: AmazonSummary | null = null, enquiries: B2cEnquirySummary | null = null): OrchestratorBrief {
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
   const open = s.tasks.filter((t) => t.status === "open").length;
   const hot = s.retailers.filter((r) => r.temperature === "HOT").length;
@@ -486,8 +527,9 @@ function liveBrief(s: Store, posts: SocialPostView[], b2cOpportunities: number |
   const hrefs: Record<AgentKey, string> = { b2c: "/b2c", b2b: "/b2b", amazon: "/amazon", content: "/content", crm: "/crm" };
   const headline = (key: AgentKey) =>
     key === "crm" ? `${open} open task${open === 1 ? "" : "s"}, ${negotiating} deal${negotiating === 1 ? "" : "s"} in negotiation`
-    : key === "b2b" ? `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailer${s.retailers.length === 1 ? "" : "s"} tracked`
-    : key === "b2c" ? (b2cOpportunities === null ? "Customer opportunities are unavailable right now" : `${b2cOpportunities} customer follow-up opportunit${b2cOpportunities === 1 ? "y" : "ies"} to review`)
+    : key === "b2b" ? `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailer${s.retailers.length === 1 ? "" : "s"} tracked${loggedActivities === null ? "" : `, ${loggedActivities} interaction${loggedActivities === 1 ? "" : "s"} logged this week`}${awaitingHandoff ? `, ${awaitingHandoff} won lead${awaitingHandoff === 1 ? "" : "s"} awaiting a customer handoff` : ""}`
+    : key === "b2c" ? [enquiries === null ? null : b2cEnquiryHeadline(enquiries), b2cOpportunities === null ? "Customer opportunities are unavailable right now" : `${b2cOpportunities} customer follow-up opportunit${b2cOpportunities === 1 ? "y" : "ies"} to review`].filter(Boolean).join(". ")
+    : key === "amazon" ? amazonHeadline(amazon)
     : key === "content" ? `${posts.length} planned post${posts.length === 1 ? "" : "s"}, ${pending("content")} awaiting approval`
     : "Not connected to the database yet";
   const agents = (Object.keys(hrefs) as AgentKey[]).map((key) => ({ key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key), headline: headline(key) }));
@@ -506,8 +548,8 @@ export async function createCustomer(input: CustomerInput, opts?: WriteOptions):
 }
 
 /** Edit a customer (live organisations only). null when the customer is not found or in demo mode. */
-export async function updateCustomer(id: string, input: CustomerInput): Promise<Customer | null> {
-  return (await isLiveOrg()) ? liveUpdateCustomer(id, input) : null;
+export async function updateCustomer(id: string, input: CustomerInput, opts?: WriteOptions): Promise<Customer | null> {
+  return (await isLiveOrg()) ? liveUpdateCustomer(id, input, opts) : null;
 }
 
 /** Edit a retailer's details (live organisations only). Its pipeline stage and score are untouched. */
@@ -521,7 +563,7 @@ export async function logImport(resource: string, created: number): Promise<void
 }
 
 /** Creates the retailer and its first lead in the pipeline. Returns null in demo mode, where the sample data is read-only. */
-export async function createRetailer(input: RetailerInput, opts?: WriteOptions): Promise<Retailer | null> {
+export async function createRetailer(input: RetailerInput, opts?: WriteOptions & { source?: LeadSource | null }): Promise<Retailer | null> {
   return (await isLiveOrg()) ? liveCreateRetailer(input, opts) : null;
 }
 
@@ -553,3 +595,12 @@ export async function getOrders(): Promise<Order[]> { await tick(); return (awai
 export async function getOrder(id: string): Promise<Order | null> { await tick(); return (await isLiveOrg()) ? liveOrder(id) : null; }
 export async function createOrder(input: OrderInput, opts?: WriteOptions): Promise<Order | null> { return (await isLiveOrg()) ? liveCreateOrder(input, opts) : null; }
 export async function updateOrderStatus(id: string, status: OrderStatus): Promise<Order | null> { return (await isLiveOrg()) ? liveUpdateOrderStatus(id, status) : null; }
+
+/** Won leads this customer was handed off from (live organisations only). */
+export async function getCustomerHandoffs(customerId: string) {
+  return (await isLiveOrg()) ? liveHandoffsForCustomer(customerId) : [];
+}
+/** Won leads by handoff state (live organisations only); null when unknown. */
+export async function getHandoffSummary() {
+  return (await isLiveOrg()) ? liveHandoffSummary() : null;
+}

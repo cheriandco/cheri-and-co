@@ -198,8 +198,13 @@ export function PipelineBoard({ initial }: { initial: Deal[] }) {
     const prev = deals;
     if (prev.find((d) => d.id === id)?.stage === stage) return;
     setDeals((ds) => ds.map((d) => (d.id === id ? { ...d, stage, updated: "just now" } : d)));
-    const ok = await send(`/api/pipeline/${id}`, "PATCH", { stage });
-    if (!ok) { setDeals(prev); toast.show("Couldn’t move the card."); } else toast.show(`Moved to ${STAGE_LABELS[stage]}`);
+    // The pipeline rules live on the server: when it refuses a move, say why (a 409 carries the reason) instead of a vague failure.
+    let refusal: string | null = null;
+    try {
+      const res = await fetch(`/api/pipeline/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage }) });
+      if (!res.ok) refusal = res.status === 409 ? `Not allowed: ${((await res.json().catch(() => ({}))) as { error?: string }).error ?? "the pipeline rules refuse that move."}` : res.status === 403 ? "You do not have permission to move leads." : "Couldn’t move the card.";
+    } catch { refusal = "Couldn’t reach the server."; }
+    if (refusal) { setDeals(prev); toast.show(refusal); } else toast.show(`Moved to ${STAGE_LABELS[stage]}`);
   }
 
   return (
@@ -218,7 +223,7 @@ export function PipelineBoard({ initial }: { initial: Deal[] }) {
                   <span className="muted" style={{ fontSize: 12 }}>{d.location}</span>
                   <div className="row" style={{ justifyContent: "space-between", marginTop: 8, fontSize: 12 }}>
                     <span className="row" style={{ gap: 6 }}><Avatar name={d.owner} size="sm" /><span className="muted">{d.updated}</span></span>
-                    <span className="num">{d.score}</span>
+                    {d.scored === false ? <span className="muted">Not scored</span> : <span className="num">{d.score}</span>}
                   </div>
                   <label className="sr-only" htmlFor={`mv-${d.id}`}>Move {d.business} to stage</label>
                   <select id={`mv-${d.id}`} className="sr-only" value={d.stage} onChange={(e) => move(d.id, e.target.value as PipelineStage)}>

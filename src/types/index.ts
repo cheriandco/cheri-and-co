@@ -1,6 +1,9 @@
 /** Typed domain models. Names mirror the conceptual entities in the brief so
  *  they can later map 1:1 onto Supabase tables. */
 
+import type { AmazonSummary } from "@/lib/amazon/summary";
+import type { B2cEnquirySummary } from "@/lib/b2c-summary";
+
 export type AgentKey = "b2c" | "b2b" | "amazon" | "content" | "crm";
 
 export type AgentStatus = "active" | "idle" | "attention";
@@ -57,6 +60,8 @@ export interface Deal {
   score: number;
   owner: string;
   updated: string;
+  /** Live organisations only: false when no score has been saved yet (older leads), so the screen can say "Not scored" instead of showing 0. */
+  scored?: boolean;
 }
 
 export type EnquiryStatus = "new" | "ai_replied" | "needs_human" | "resolved";
@@ -86,6 +91,18 @@ export interface Conversation extends Enquiry {
 
 export type Temperature = "HOT" | "WARM" | "COLD";
 
+/** How a live lead's score was worked out from its saved details (see src/lib/b2b-scoring.ts). Absent for the sample demo. */
+export interface RetailerScoring {
+  /** False until a score has been saved on the lead (older leads stay unscored until their details are next saved). */
+  scored: boolean;
+  /** The score the saved details give now, with the points behind it. */
+  computedScore: number;
+  computedTemperature: Temperature;
+  earned: number;
+  maximum: number;
+  factors: { label: string; ok: boolean; points: number; earned: number; measurable: boolean; note: string }[];
+}
+
 export interface Retailer {
   id: string;
   business: string;
@@ -103,6 +120,10 @@ export interface Retailer {
   mapsUrl: string;
   qualification: string;
   stage: PipelineStage;
+  scoring?: RetailerScoring;
+  /** Live organisations only: the lead behind this retailer (its latest), and when it last had activity (ISO). Absent in the sample demo. */
+  leadId?: string;
+  lastActivityAt?: string;
 }
 
 export interface Customer {
@@ -317,6 +338,10 @@ export interface DashboardSummary {
   content: ContentItem[];
   approvals: Approval[];
   amazon: AmazonRow[];
+  /** Live organisations only: what is actually stored for Amazon (A-1). Absent for the demo, which uses `amazon` (sample rows). */
+  amazonLive?: AmazonSummary | null;
+  /** Live organisations only: counts of the customer enquiries stored for B2C. Absent for the demo, which uses `enquiries` (sample conversations). */
+  b2cLive?: B2cEnquirySummary | null;
   tasks: Task[];
 }
 

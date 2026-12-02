@@ -1,6 +1,7 @@
 /** Field lists for the M2 forms. Plain data, so server pages can pass them to the client form component. */
 import { ORDER_CHANNELS, ORDER_STATUSES } from "@/types";
 import type { FieldSpec } from "@/components/record-form";
+import { SOURCE_OPTIONS } from "./b2b-lead-ui";
 
 export const CUSTOMER_FIELDS: FieldSpec[] = [
   { name: "name", label: "Name", required: true, maxLength: 200 },
@@ -22,6 +23,9 @@ export const RETAILER_FIELDS: FieldSpec[] = [
   { name: "website", label: "Website", maxLength: 300 },
   { name: "qualification", label: "Notes", kind: "textarea", maxLength: 1000 },
 ];
+
+/** Creating a lead by hand also records where it came from (write-once in the database, so it is not offered when editing). */
+export const RETAILER_CREATE_FIELDS: FieldSpec[] = [...RETAILER_FIELDS, { name: "source", label: "Source", kind: "select", options: SOURCE_OPTIONS }];
 
 export const TASK_FIELDS: FieldSpec[] = [
   { name: "title", label: "Task", required: true, maxLength: 200 },

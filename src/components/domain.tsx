@@ -1,5 +1,7 @@
 /** Server-rendered domain components built from the primitives. */
 import Link from "next/link";
+import { STAGE_LABELS } from "@/lib/agents";
+import { followUpText, isUnscored } from "@/lib/b2b-lead-ui";
 import { Sparkline } from "./charts";
 import { Avatar, DataTable, Delta, EmptyState, Money, Score, StatusBadge, Thumb, type Column } from "./ui";
 import type {
@@ -59,17 +61,34 @@ export function ConversationList({ items }: { items: Enquiry[] }) {
   );
 }
 
+/** A saved score, or "Not scored" for a live lead that has none (never 0 / COLD, which would be a real result). */
+export function LeadScore({ r }: { r: Retailer }) { return isUnscored(r) ? <span className="muted">Not scored</span> : <Score value={r.score} />; }
+export function LeadTemperature({ r }: { r: Retailer }) { return isUnscored(r) ? <span className="muted">—</span> : <StatusBadge status={r.temperature} />; }
+
 const retailerColumns: Column<Retailer>[] = [
   { header: "Business", primary: true, cell: (r) => <Link href={`/retailers/${r.id}`}>{r.business}<small>{r.category}</small></Link> },
   { header: "Location", cell: (r) => r.location },
-  { header: "Lead score", cell: (r) => <Score value={r.score} /> },
-  { header: "Temperature", cell: (r) => <StatusBadge status={r.temperature} /> },
+  { header: "Lead score", cell: (r) => <LeadScore r={r} /> },
+  { header: "Temperature", cell: (r) => <LeadTemperature r={r} /> },
   { header: "Status", cell: (r) => r.status },
   { header: "Last activity", cell: (r) => <span className="muted">{r.lastActivity}</span> },
 ];
 
 export function RetailerTable({ rows }: { rows: Retailer[] }) {
   return <DataTable rows={rows} columns={retailerColumns} empty={{ title: "No B2B leads found.", hint: "Adjust the filters or wait for the next discovery run." }} />;
+}
+
+/** The live B2B lead list: stage, score (or "Not scored"), temperature, category and location, last activity, and whether follow-up tasks are pending. */
+export function LeadTable({ rows, followUps }: { rows: Retailer[]; followUps: Record<string, { count: number; nextDue: string | null }> }) {
+  const columns: Column<Retailer>[] = [
+    { header: "Business", primary: true, cell: (r) => <Link href={`/retailers/${r.id}`}>{r.business}<small>{[r.category, r.location].filter(Boolean).join(" · ")}</small></Link> },
+    { header: "Stage", cell: (r) => <span className="badge plain">{STAGE_LABELS[r.stage]}</span> },
+    { header: "Lead score", cell: (r) => <LeadScore r={r} /> },
+    { header: "Temperature", cell: (r) => <LeadTemperature r={r} /> },
+    { header: "Last activity", cell: (r) => <span className="muted">{r.lastActivity}</span> },
+    { header: "Follow-up", cell: (r) => { const f = r.leadId ? followUps[r.leadId] : undefined; return f ? <span className="badge champagne">{followUpText(f.count, f.nextDue)}</span> : <span className="muted">None pending</span>; } },
+  ];
+  return <DataTable rows={rows} columns={columns} empty={{ title: "No leads match.", hint: "Change the filters, or add a lead above." }} />;
 }
 
 export function ContentList({ items }: { items: ContentItem[] }) {

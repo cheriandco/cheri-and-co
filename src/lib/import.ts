@@ -4,7 +4,7 @@
 import { ORDER_CHANNELS, ORDER_STATUSES } from "@/types";
 import type { OrderChannel, OrderStatus } from "@/types";
 import { CsvError, parseCsv, toCsv } from "./csv";
-import { isPriority, parseCustomerInput, parseOrderInput, parseRetailerInput, type CustomerInput, type OrderInput, type RetailerInput } from "./validate";
+import { isPriority, LEAD_SOURCES, parseCustomerInput, parseLeadSource, parseOrderInput, parseRetailerInput, type CustomerInput, type LeadSource, type OrderInput, type RetailerInput } from "./validate";
 import type { Priority } from "@/types";
 
 export const IMPORT_RESOURCES = ["customers", "retailers", "tasks", "orders"] as const;
@@ -36,6 +36,7 @@ export const IMPORT_COLUMNS: Record<ImportResource, ColumnSpec[]> = {
     { name: "instagram", help: "Instagram handle", example: "@exampleboutique" },
     { name: "website", help: "Website address", example: "https://example.com" },
     { name: "qualification", help: "Notes on fit", example: "Stocks fine jewellery" },
+    { name: "source", help: `Where the lead came from: ${LEAD_SOURCES.join(", ")} (blank = unknown)`, example: "referral" },
   ],
   tasks: [
     { name: "title", required: true, help: "What needs doing", example: "Call the boutique (delete this row)" },
@@ -71,7 +72,7 @@ export const EMPTY_CONTEXT: ImportContext = { customers: [], retailers: [], task
 export interface TaskImport { title: string; due: string; priority: Priority }
 export type ParsedInput =
   | { resource: "customers"; input: CustomerInput }
-  | { resource: "retailers"; input: RetailerInput }
+  | { resource: "retailers"; input: RetailerInput; source: LeadSource | null }
   | { resource: "tasks"; input: TaskImport }
   | { resource: "orders"; input: OrderInput };
 
@@ -108,7 +109,7 @@ function checkPhone(errors: string[], value: string) {
 /* ------------------------------------------------------------------ duplicate keys */
 
 const handle = (s: string) => lower(s).replace(/^@/, "");
-function customerKeys(c: { name: string; email: string; phone: string; instagram: string; city: string }): string[] {
+export function customerKeys(c: { name: string; email: string; phone: string; instagram: string; city: string }): string[] {
   const keys: string[] = [];
   if (c.email) keys.push(`email:${lower(c.email)}`);
   if (digits(c.phone).length >= 7) keys.push(`phone:${digits(c.phone).slice(-10)}`);
@@ -152,9 +153,13 @@ function parseRetailerRow(c: Cells): { errors: string[]; parsed?: ParsedInput } 
   checkText(errors, "Contact", c.contact, 200); checkText(errors, "Instagram", c.instagram, 100); checkText(errors, "Website", c.website, 300);
   checkText(errors, "Qualification", c.qualification, 1000);
   checkEmail(errors, c.email); checkPhone(errors, c.phone);
+  // A blank or missing source stays unknown (NULL). "manual" is stored only when the file says so, because it must mean the lead really was entered by hand.
+  const blank = !c.source || c.source.trim() === "";
+  const source = blank ? null : parseLeadSource(c.source) ?? undefined;
+  if (source === undefined) errors.push(`Source must be one of: ${LEAD_SOURCES.join(", ")} (or blank).`);
   const input = errors.length ? null : parseRetailerInput({ ...c });
   if (!errors.length && !input) errors.push("A value is missing or too long.");
-  return { errors, parsed: input ? { resource: "retailers", input } : undefined };
+  return { errors, parsed: input && source !== undefined ? { resource: "retailers", input, source } : undefined };
 }
 
 function parseTaskRow(c: Cells): { errors: string[]; parsed?: ParsedInput } {

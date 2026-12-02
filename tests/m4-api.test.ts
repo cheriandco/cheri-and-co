@@ -223,7 +223,7 @@ describe("M4: the opportunity list, links and the dashboard headline", () => {
 
   it("the orchestrator's B2C headline counts the organisation's opportunities", async () => {
     const brief = await getOrchestratorBrief();
-    expect(brief.agents.find((a) => a.key === "b2c")!.headline).toBe("2 customer follow-up opportunities to review");
+    expect(brief.agents.find((a) => a.key === "b2c")!.headline).toBe("No customer enquiries logged yet. 2 customer follow-up opportunities to review");
   });
 });
 

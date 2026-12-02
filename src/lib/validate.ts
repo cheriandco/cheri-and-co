@@ -5,6 +5,22 @@ import type { OrderChannel, OrderStatus, PipelineStage, Priority } from "@/types
 export const STAGES: PipelineStage[] = ["new", "qualified", "contacted", "interested", "negotiation", "won", "lost"];
 export const PRIORITIES: Priority[] = ["high", "medium", "low"];
 
+/** Where a lead came from (the database check leads_source_check lists the same values). */
+export const LEAD_SOURCES = ["manual", "meta_ads", "google_ads", "referral", "field_sales", "website", "other"] as const;
+export type LeadSource = (typeof LEAD_SOURCES)[number];
+export const isLeadSource = (v: unknown): v is LeadSource => typeof v === "string" && (LEAD_SOURCES as readonly string[]).includes(v);
+/** Optional lead source from a request body: absent or blank is "manual" for a person entering a lead; anything else must be a listed value (undefined = invalid). */
+export function parseLeadSource(v: unknown): LeadSource | undefined {
+  if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return "manual";
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  return isLeadSource(s) ? s : undefined;
+}
+/** Optional reason a lead was lost: absent or blank is null; over 500 characters or not text is invalid (undefined). */
+export function parseLostReason(v: unknown): string | null | undefined {
+  if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return null;
+  return str(v, 500) ?? undefined;
+}
+
 export const isStage = (v: unknown): v is PipelineStage => typeof v === "string" && (STAGES as string[]).includes(v);
 export const isPriority = (v: unknown): v is Priority => typeof v === "string" && (PRIORITIES as string[]).includes(v);
 export const str = (v: unknown, max = 500): string | null =>

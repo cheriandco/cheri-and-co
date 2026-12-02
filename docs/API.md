@@ -21,7 +21,7 @@ See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open
 | Method & path | Purpose | Notes |
 |---|---|---|
 | `GET /api/dashboard/summary?range=` | KPIs, funnel, trend, agents, and the dashboard lists | `range`: `today`, `7d`, `30d`, `90d`, `custom`. Only scales four KPI counts (mock behaviour). `custom` behaves like `7d`. |
-| `GET /api/leads` | B2B retailer list | Same data as `/api/retailers`. |
+| `GET /api/leads` | B2B retailer list | Same data as `/api/retailers`. In a live organisation each record carries the saved `score`/`temperature` and a `scoring` explanation (factors, points); see `docs/B2B_LEAD_SCORING.md`. |
 | `GET /api/retailers` · `GET /api/retailers/:id` | Retailers | `404` when unknown. |
 | `GET /api/customers` · `GET /api/customers/:id` | Customers | `404` when unknown. |
 | `GET /api/conversations` | Conversations with messages | No `:id` route. |
@@ -31,7 +31,7 @@ See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open
 | `PATCH /api/tasks/:id` | Update status / due / assignee | `status`: `open`/`done`/`postponed`. |
 | `PATCH /api/customers/:id` · `PATCH /api/retailers/:id` | Edit a customer / retailer (live organisations; M2) | Same body as `POST /api/customers` / `/api/retailers`; every editable field is replaced (blank clears). `400` invalid; `403` viewer or database refusal; `404` not in this organisation, or the sample demo. A retailer's stage and score are not changed. |
 | `POST /api/import/:resource` | CSV import for `customers`, `retailers`, `tasks`, `orders` (live organisations; M2) | Body `{ csv, commit? }`. No `commit`: preview, nothing saved. `commit: true`: re-check and save valid, non-duplicate rows; returns `{ report, created, failed }`. Max 200 rows. `400` no `csv`; `403` viewer or cross-site; `404` unknown resource or sample demo. See `docs/M2_DATA_ENTRY_AND_IMPORT.md`. |
-| `PATCH /api/pipeline/:id` (alias `/api/leads/:id`) | Move a pipeline card | Body `{ "stage": <PipelineStage> }`; id is the **deal** id (`d-<retailerId>`). |
+| `PATCH /api/pipeline/:id` (alias `/api/leads/:id`) | Move a pipeline card | Body `{ "stage": <PipelineStage>, "lostReason"?: string }`; id is the **deal** id (`d-<retailerId>`). In a live organisation the database enforces the stage transition matrix: a refused move is a **409** with a plain message; `lostReason` (max 500) is stored only with a move to `lost`. See `docs/B2B_LEAD_INTEGRITY.md` (needs migration `20261115...`, not yet applied). |
 | `GET /api/approvals` | All approvals | |
 | `POST /api/approvals/:id/approve` · `/reject` · `/edit` | Decide an approval | Optional `note` (≤500). `edit` requires `title` and/or `preview` (≤6000). Each successful call appends an audit entry. `404` unknown id; `409` already decided; `422` when approving a Content draft that contains prohibited wording. Approving executes, sends and publishes nothing. |
 | `GET /api/agents/status` · `GET /api/agents/activity` | Five agents' status; activity log | |
@@ -44,6 +44,31 @@ See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open
 | `POST /api/agents/b2c/run` | Run the B2C Sales Agent prototype | Body `{ "enquiry": string }`, 1–1000 chars. Returns a `B2CAgentResult`. **Drafts only: nothing is sent, stored or logged.** `messageSent` is always `false`. |
 | `POST /api/agents/content/run` | Draft content for a SAMPLE product or pack | See §1.4. Returns `{ draft, note? }`. **Nothing is stored, sent or published.** |
 | `POST /api/agents/content/submit` | Queue a draft for human review | Same body. The server regenerates the draft, then creates a `pending` Content approval. `201`; `404` unknown target; `409` identical draft already pending; `422` blocked draft. |
+| `GET/POST /api/b2b/leads/:id/tasks` | B2B lead follow-up tasks (B-3) | GET `data:read`, POST `tasks:write` `{ title, due?, priority?, description? }`. Live organisations only; needs the B-3 migration (`503` before it). See `docs/B2B_LEAD_TASKS.md`. |
+| `PATCH /api/b2b/leads/:id/tasks/:taskId` | Edit or complete a lead task | `tasks:write`; any of `title, due, priority, description, status`. `404` for another lead or organisation; `409` if reopening would duplicate a pending task. |
+| `GET/POST /api/b2b/leads/:id/activities` | B2B sales activity history (B-4) | GET `data:read` (`?limit`, `?includeStages=true`); POST `pipeline:write` `{ type, description, occurredAt? }`, type is call, whatsapp, email, meeting, note or follow_up_outcome. Records only; nothing is sent. Append-only. Needs the B-4 migration (`503` before it). See `docs/B2B_LEAD_ACTIVITY.md`. |
+| `GET /api/b2b/retailers/:id/activities` | Activity across a retailer's leads | `data:read`. |
+| `GET/POST /api/b2b/stale` | Stale leads (no stage change for 14 days) and their follow-up tasks | GET lists (`data:read`); POST creates one task per stale lead without a recent one, at most 50 per run (`tasks:write`). No scheduler. |
+| `GET /api/b2b/report` | B2B sales report (B-6) | `data:read` (every role). `?range=30d\|90d\|365d\|all` (default 90d) or `range=custom&from=YYYY-MM-DD&to=YYYY-MM-DD` (`to` is the last day included), `?bucket=day\|week\|month`. Returns `{ window, report }` from one read-only database function; `400` for a bad date range, `404` in the sample demo, `503` until the B-6 migration (and B-1, B-3, B-4) are applied. See `docs/B2B_SALES_REPORT.md`. |
+| `GET/POST /api/b2b/leads/:id/handoff` | Won lead to customer / order handoff (B-7) | GET `data:read`: retailer, recorded handoff, matching customers (by email, phone, Instagram) and linkable orders. POST needs `pipeline:write` and `orders:write`: `{ customer?: {mode:"link",id}\|{mode:"create",name,...}, order?: {mode:"none"}\|{mode:"link",id}\|{mode:"create",total?,lineItems?} }`. Only a won lead; atomic and repeatable; `409` for a duplicate customer (with `matches`), a changed completed handoff or any rule refusal; no total means no order and a pending handoff. Needs the B-7 migration (`503` before it). See `docs/B2B_WON_HANDOFF.md`. |
+| `POST /api/b2b/leads/:id/handoff/correct` | Correct a wrong handoff (B-7) | Owner/admin only (`handoff:correct`). Body `{ reason }` (1 to 500 characters, required, else `400`). Marks the active handoff corrected and keeps it; nothing is deleted or edited, the stage is untouched, one activity row is written; the lead can then be handed off again. `404` when there is no active handoff. See `docs/B2B_WON_HANDOFF.md`. |
+
+**B2C enquiry endpoints (live organisations only; 503 until the B2C migrations are applied; demo organisations get 404; signed-out callers get 401).** Writes need permission `enquiries:write` (owner, admin, approver, staff) and same-site JSON; reads need membership (a viewer may read). Another organisation's ids are always 404. Nothing here sends a message to a customer.
+
+| Route | Purpose | Notes |
+|---|---|---|
+| `GET /api/b2c/enquiries` | List enquiries, newest activity first | `?status=&customerId=&limit=&offset=` (limit 1–100, default 50); `page: { limit, offset, hasMore }`. Bad filters are 400. |
+| `POST /api/b2c/enquiries` | Log an enquiry | `{ source, message, productId?, customerId? \| customer?: { name, email?, phone?, instagram?, city? } }` → 201 `{ data, customer: { id, created } \| null, warning? }`. The customer is found or created **inside the same database transaction** (email, then Instagram, then phone; phone match is country-code aware; ambiguity links nobody and sets `warning`). The same message from the same customer on the same channel within 10 minutes → **409** `{ existingId }`. |
+| `GET /api/b2c/enquiries/:id` | Conversation, follow-ups, history | 404 for unknown, malformed or other-organisation ids. |
+| `GET /api/b2c/enquiries/:id/messages` | Paginated messages, oldest first | `?limit=&offset=`; stable order (time, then id); each message carries its approval status. |
+| `POST /api/b2c/enquiries/:id/recommendations` | Grounded product recommendations | Image URL, `catalogueGaps`, `catalogueNotes`; nothing invented. |
+| `POST /api/b2c/enquiries/:id/reply` | Draft a reply (template; AI only if enabled) | Scenario-aware (`product_enquiry`, `comparison`, `purchase_intent`, `general`, `needs_human`); `needs_human` never reaches AI. Saved as a draft, never sent. |
+| `POST /api/b2c/enquiries/:id/messages/:mid/{edit,submit,mark-sent}` | Edit a draft, send it to the Approval Centre, record that a person sent it | Submit is atomic and idempotent; approval is decided in Approvals only. |
+| `POST /api/b2c/enquiries/:id/follow-up` | Create a follow-up | `{ dueDate, reason, priority?, assigneeId? }`; one **open** follow-up per enquiry (unique index) → 409. |
+| `PATCH /api/b2c/enquiries/:id/follow-ups/:fid`, `POST …/complete` | Update, postpone, reopen or complete | Status is guarded; repeating the same status is 409 (safe), a concurrent change is 409 `invalid_state`. |
+| `POST /api/b2c/enquiries/:id/{close,reopen}` | Close or reopen | Close is refused (409) while a reply awaits approval, and the database serialises it against a concurrent submit. |
+
+Error mapping: 400 invalid input, 401 signed out, 403 role or cross-site, 404 not found or other organisation, 409 duplicate or wrong state, 422 claim guard or non-member assignee, 503 migration not applied, 500 logged fault. Full behaviour and limits: `docs/B2C_SALES_AGENT.md`; verification status: `docs/B2C_ACCEPTANCE_REPORT.md`.
 
 ### 1.3 B2C Sales Agent route contract (`POST /api/agents/b2c/run`)
 Response fields (see `src/types/b2c-agent.ts`): `enquiry`, `intent`, `intentConfidence` (0–1, rule-based, not a model
