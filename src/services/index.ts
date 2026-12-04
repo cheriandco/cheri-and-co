@@ -487,8 +487,15 @@ export async function createTaskFromSuggestion(key: string): Promise<Task | null
   return createTask({ title: sug.title, due: sug.due, priority: sug.priority, assignee: "Anika" }, { source: AGENT_NAMES[sug.agent], href: sug.href });
 }
 
+/** The two parked agents keep their identity in the architecture. They are never operational, never counted and never coordinated. */
+const PARKED_AGENTS: OrchestratorBrief["agents"] = [
+  { key: "amazon", name: AGENT_NAMES.amazon, headline: "Parked: not part of this handover and not connected", pending: 0, href: "/amazon", parked: true },
+  { key: "content", name: AGENT_NAMES.content, headline: "Parked: not part of this handover and not connected", pending: 0, href: "/content", parked: true },
+];
+
 export interface OrchestratorBrief {
-  agents: { key: AgentKey; name: string; headline: string; pending: number; href: string }[];
+  /** `parked` agents keep their place in the architecture but are not built, connected or coordinated. */
+  agents: { key: AgentKey; name: string; headline: string; pending: number; href: string; parked?: boolean }[];
   recommendations: Suggestion[];
   feed: Activity[];
   totals: { pending: number; openTasks: number; hotLeads: number };
@@ -513,6 +520,7 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
   const agents: OrchestratorBrief["agents"] = [
     { key: "b2c", name: AGENT_NAMES.b2c, headline: `${needsHuman} enquiries need a reply or a human`, pending: pending("b2c"), href: "/b2c" },
     { key: "b2b", name: AGENT_NAMES.b2b, headline: `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailers tracked`, pending: pending("b2b"), href: "/b2b" },
+    ...PARKED_AGENTS,
     { key: "crm", name: AGENT_NAMES.crm, headline: `${open} open task${open === 1 ? "" : "s"}, ${inNegotiation} deal${inNegotiation === 1 ? "" : "s"} in negotiation`, pending: pending("crm"), href: "/crm" },
   ];
   return {
@@ -530,14 +538,15 @@ function liveBrief(s: Store, b2cOpportunities: number | null, loggedActivities: 
   const open = s.tasks.filter(isPendingTask).length; // open or postponed: the same definition the B2B report uses
   const hot = s.retailers.filter(isHotLead).length; // a won or lost retailer is not a lead to chase
   const negotiating = s.deals.filter((d) => d.stage === "negotiation").length;
-  // Only the agents in the delivered scope are listed. Amazon Intelligence and Content & Marketing are parked and are not shown.
+  // Three agents are active. Amazon Intelligence and Content & Marketing are listed as parked, never as operational.
   const hrefs: Record<"b2c" | "b2b" | "crm", string> = { b2c: "/b2c", b2b: "/b2b", crm: "/crm" };
   const headline = (key: keyof typeof hrefs) =>
     key === "crm" ? `${open} open task${open === 1 ? "" : "s"}, ${negotiating} deal${negotiating === 1 ? "" : "s"} in negotiation`
     : key === "b2b" ? `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailer${s.retailers.length === 1 ? "" : "s"} tracked${loggedActivities === null ? "" : `, ${loggedActivities} interaction${loggedActivities === 1 ? "" : "s"} logged this week`}${awaitingHandoff ? `, ${awaitingHandoff} won lead${awaitingHandoff === 1 ? "" : "s"} awaiting a customer handoff` : ""}`
     : key === "b2c" ? [enquiries === null ? null : b2cEnquiryHeadline(enquiries), b2cOpportunities === null ? "Customer opportunities are unavailable right now" : `${b2cOpportunities} customer follow-up opportunit${b2cOpportunities === 1 ? "y" : "ies"} to review`].filter(Boolean).join(". ")
     : "Not connected to the database yet";
-  const agents = (Object.keys(hrefs) as (keyof typeof hrefs)[]).map((key) => ({ key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key), headline: headline(key) }));
+  const active = (Object.keys(hrefs) as (keyof typeof hrefs)[]).map((key) => ({ key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key), headline: headline(key) }));
+  const agents: OrchestratorBrief["agents"] = [active[0], active[1], ...PARKED_AGENTS, active[2]]; // the original five-agent order
   return {
     agents,
     recommendations: liveRecommendations(s, enquiries, awaitingHandoff, overdueTasks),

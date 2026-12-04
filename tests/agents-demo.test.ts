@@ -142,7 +142,8 @@ describe("orchestrator", () => {
   it("summarises the three delivered agents and updates as people act", async () => {
     visit("A");
     const before = await getOrchestratorBrief();
-    expect(before.agents.map((a) => a.key)).toEqual(["b2c", "b2b", "crm"]); // Amazon and Content are parked and not part of the brief
+    expect(before.agents.map((a) => a.key)).toEqual(["b2c", "b2b", "amazon", "content", "crm"]); // all five identities stay; only b2c, b2b and crm are active
+    expect(before.agents.filter((a) => a.parked).map((a) => a.key)).toEqual(["amazon", "content"]);
     expect(before.recommendations.length).toBeGreaterThan(0);
 
     await queueAgentAction("b2b", "r1");

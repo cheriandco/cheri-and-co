@@ -200,10 +200,9 @@ describe("M4: a B2C follow-up reaches Approvals in a live organisation", () => {
     expect(inserts("agent_activity")).toHaveLength(0);
   });
 
-  it("Amazon stays disconnected for a live organisation", async () => {
+  it("the parked Amazon agent is refused at the route for a live organisation", async () => {
     const res = await queue({ agent: "amazon", ref: "anything" });
-    expect(res.status).toBe(404);
-    expect(((await res.json()) as { error: string }).error).toMatch(/not connected to a data source/i);
+    expect(res.status).toBe(400); // Amazon Intelligence is a parked agent: the route does not accept it at all
     expect(writes()).toHaveLength(0);
   });
 });

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
-import { getAgents, getCurrentUser } from "@/services";
+import { getCurrentUser } from "@/services";
 import { authRequired } from "@/lib/auth/mode";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { PageHeader, DashboardCard, SectionHeader, StatusBadge } from "@/components/ui";
+import { PageHeader, DashboardCard, SectionHeader } from "@/components/ui";
+import { AGENT_NAMES } from "@/lib/agents";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -21,11 +22,11 @@ const integrations = (): string[][] => [
   ["Tally Prime", "Not connected. Tally remains the record for inventory, orders and accounting.", ""],
 ];
 
-/** The agents in the delivered scope. Amazon Intelligence and Content & Marketing are parked and are not listed. */
+/** Active agents in this handover. The other two of the five keep their identity but are parked, never shown as operational. */
 const DELIVERED_AGENTS = new Set(["b2c", "b2b", "crm"]);
 
 export default async function SettingsPage() {
-  const [user, agents] = await Promise.all([getCurrentUser(), getAgents()]);
+  const user = await getCurrentUser();
   return (
     <div className="stack">
       <PageHeader eyebrow="Workspace" title="Settings" subtitle="Profile, access and integrations." />
@@ -41,8 +42,8 @@ export default async function SettingsPage() {
         </DashboardCard>
         <DashboardCard>
           <SectionHeader title="AI agents" />
-          <p className="muted" style={{ marginBottom: 10 }}>Three agents report to the Business Orchestrator, a coordination layer. They prepare drafts and recommendations; a person approves anything sensitive and sends every message. No agent runs as a background service.</p>
-          <div className="list">{agents.filter((a) => DELIVERED_AGENTS.has(a.key)).map((a) => <div className="list-item" key={a.key}><div className="body"><div className="title">{a.name}</div></div><StatusBadge status={a.status} /></div>)}</div>
+          <p className="muted" style={{ marginBottom: 10 }}>Three active agents report to the Business Orchestrator, a coordination layer (not a sixth agent). Amazon Intelligence and Content & Marketing are parked. They prepare drafts and recommendations; a person approves anything sensitive and sends every message. No agent runs as a background service.</p>
+          <div className="list">{(Object.entries(AGENT_NAMES) as [string, string][]).map(([key, name]) => <div className="list-item" key={key}><div className="body"><div className="title">{name}</div></div>{DELIVERED_AGENTS.has(key) ? <span className="badge champagne">Active · drafts only</span> : <span className="badge plain">Parked · not connected</span>}</div>)}</div>
         </DashboardCard>
       </div>
     </div>

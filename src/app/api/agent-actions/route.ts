@@ -4,7 +4,7 @@ import { queueAgentAction, type QueueAgent } from "@/services";
 import { readJson, str } from "@/lib/validate";
 import { errorResponse } from "@/lib/auth/access";
 
-const AGENTS: QueueAgent[] = ["b2c", "b2b", "amazon"];
+const AGENTS: QueueAgent[] = ["b2c", "b2b"]; // Amazon Intelligence is parked: it cannot queue actions
 
 /** POST /api/agent-actions {agent, ref}. Queues the agent's suggestion in Approvals. Sends, posts and changes nothing. */
 export async function POST(req: Request) {

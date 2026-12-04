@@ -152,11 +152,10 @@ describe("M3: B2B follow-up reaches Approvals in a live organisation", () => {
     expect(writes().filter((c) => c.table === "approvals" || c.table === "agent_activity")).toHaveLength(0);
   });
 
-  it("Amazon stays refused for a live organisation with a clear message, and writes nothing", async () => {
+  it("the parked Amazon agent is refused at the route for a live organisation, and writes nothing", async () => {
     for (const agent of ["amazon"]) {
       const res = await queue({ agent, ref: "anything" });
-      expect(res.status).toBe(404);
-      expect(((await res.json()) as { error: string }).error).toMatch(/not connected to a data source/i);
+      expect(res.status).toBe(400); // Amazon Intelligence is a parked agent: the route does not accept it at all
     }
     expect(writes()).toHaveLength(0);
   });

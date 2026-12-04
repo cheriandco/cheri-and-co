@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BarChart3, Bell, Building2, CheckCircle2, ChevronDown, ClipboardList, Gem, LayoutDashboard,
-  LogOut, Menu, MessageCircleHeart, Search, Settings, Store, Users, UsersRound, X,
+  LogOut, Megaphone, Menu, MessageCircleHeart, Search, Settings, ShoppingBag, Store, Users, UsersRound, X,
 } from "lucide-react";
 import { signOutAction } from "@/app/login/actions";
 import { Avatar } from "./ui";
@@ -17,6 +17,8 @@ const NAV = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     { href: "/b2c", label: "B2C Sales", icon: MessageCircleHeart },
     { href: "/b2b", label: "B2B Leads", icon: Building2 },
+    { href: "/amazon", label: "Amazon Intelligence", icon: ShoppingBag, parked: true },
+    { href: "/content", label: "Content & Marketing", icon: Megaphone, parked: true },
     { href: "/crm", label: "CRM & Sales Ops", icon: UsersRound },
     { href: "/approvals", label: "Approvals", icon: CheckCircle2, badge: true },
   ],
@@ -62,6 +64,7 @@ export function AppShell({ user, notifications, searchIndex, pending, canSignOut
                   <Link key={n.href} href={n.href} aria-current={active ? "page" : undefined} onClick={() => setOpen(false)}>
                     <n.icon size={18} strokeWidth={1.5} />
                     {n.label}
+                    {"parked" in n && <span className="count" style={{ background: "transparent", color: "inherit", opacity: 0.7, fontSize: 10.5 }} title="Parked: not part of this handover">Parked</span>}
                     {"badge" in n && pending > 0 && <span className="count" aria-label={`${pending} pending`}>{pending}</span>}
                   </Link>
                 );
