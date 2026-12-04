@@ -7,8 +7,11 @@ import { analyseEnquiry, catalogueNotes, recommendProducts } from "@/lib/b2c-liv
 import { replyViolations, templateReply } from "@/lib/b2c-live/reply";
 import { MAX_REPLY, cleanMessage, isUuid, type FollowUpInput, type FollowUpPatch, type ListQuery } from "@/lib/b2c-live/validate";
 import type { Approval } from "@/types";
+import { generateAiDraft, type AnalysisCore } from "@/lib/b2c-ai/agent";
+import { approvedFaqsForAgent } from "./b2c-faq";
+import { aiRuntime } from "./ai-runtime";
 import type {
-  Enquiry, EnquiryDetail, EnquiryFollowUp, EnquiryInput, EnquiryMessage, EnquiryStatus, MessageStatus, Page, ProductRecommendation, ReplyOutcome, EnquiryContext,
+  AiAnalysis, Enquiry, EnquiryDetail, EnquiryFollowUp, EnquiryInput, EnquiryMessage, EnquiryStatus, MessageStatus, Page, ProductRecommendation, ReplyOutcome, EnquiryContext,
 } from "@/types/enquiry";
 import { customerIdentityConflict } from "./customer-conflict";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -41,7 +44,7 @@ interface MessageRow { id: string; enquiry_id: string; direction: EnquiryMessage
 const toEnquiry = (r: EnquiryRow): Enquiry => ({ id: r.id, customerId: r.customer_id, productId: r.product_id, source: r.source, status: r.status, subject: r.subject, createdAt: r.created_at, lastMessageAt: r.last_message_at });
 const toMessage = (r: MessageRow): EnquiryMessage => ({ id: r.id, enquiryId: r.enquiry_id, direction: r.direction, body: r.body, status: r.status, productId: r.product_id, approvalId: r.approval_id, generatedBy: r.generated_by, model: r.model, createdAt: r.created_at, autoBasis: r.auto_basis ?? null, delivery: r.delivery ?? null, autoPolicyVersion: r.auto_policy_version ?? null });
 
-export type B2cFailure = "not_live" | "not_found" | "customer_not_found" | "product_not_found" | "invalid_state" | "prohibited_claims" | "duplicate" | "assignee_not_member";
+export type B2cFailure = "not_live" | "not_found" | "customer_not_found" | "product_not_found" | "invalid_state" | "prohibited_claims" | "duplicate" | "assignee_not_member" | "ai_unavailable" | "ai_rate_limited";
 export type B2cResult<T> = ({ ok: true } & T) | { ok: false; reason: B2cFailure; error: string; detail?: string[]; existingId?: string };
 const refuse = (reason: B2cFailure, error: string, detail?: string[], existingId?: string) => ({ ok: false as const, reason, error, ...(detail ? { detail } : {}), ...(existingId ? { existingId } : {}) });
 const NOT_LIVE = refuse("not_live", "Enquiries are available to signed-in live organisations only.");
@@ -148,8 +151,10 @@ export async function getEnquiry(id: string): Promise<EnquiryDetail | null> {
   if (h.error) fail(h.error);
   const followUps: EnquiryFollowUp[] = ((t.data ?? []) as { id: string; title: string; due_at: string | null; status: EnquiryFollowUp["status"]; priority: EnquiryFollowUp["priority"]; assignee_id: string | null }[])
     .map((r) => ({ id: r.id, title: r.title, dueAt: r.due_at, status: r.status, priority: r.priority, assigneeId: r.assignee_id }));
+  const lastReply = messages.filter((m) => m.direction === "outbound").at(-1);
+  const aiAnalysis = lastReply ? await latestAnalysis(supabase, orgId, lastReply.id) : null;
   return {
-    ...toEnquiry(row), messages: messages.map(toMessage), followUps,
+    ...toEnquiry(row), messages: messages.map(toMessage), followUps, aiAnalysis,
     history: ((h.data ?? []) as { action: string; created_at: string }[]).map((r) => ({ at: r.created_at, action: r.action })),
   };
 }
@@ -173,9 +178,39 @@ export async function recommendForEnquiry(id: string, pinnedProductId?: string |
   return { ok: true, context, recommendations, catalogueNotes: catalogueNotes(recommendations, context.scenario) };
 }
 
-/** Drafts (or re-drafts) the reply to an enquiry. The wording is a fixed template built from the catalogue records only (no AI). An enquiry keeps at most one
- *  open draft: a second request replaces its wording instead of adding another, and a draft that is already awaiting approval is never touched. */
-export async function draftReply(id: string, opts: { productId?: string | null } = {}): Promise<B2cResult<{ message: EnquiryMessage; outcome: ReplyOutcome; regenerated: boolean; catalogueNotes: string[] }>> {
+/** Stores the agent's reading of a generated reply, append-only (migration 20261125). Best effort: if the table is not there yet the draft is still saved and the
+ *  analysis is returned to the caller for this one response. Holds no customer text. */
+async function saveAnalysis(supabase: Sb, orgId: string, enquiryId: string, messageId: string, a: AnalysisCore): Promise<AiAnalysis> {
+  const fallback: AiAnalysis = { ...a, messageId, createdAt: new Date().toISOString() };
+  try {
+    const ins = await supabase.from("enquiry_ai_analyses").insert({
+      org_id: orgId, enquiry_id: enquiryId, message_id: messageId, intent: a.intent, escalate: a.escalate, escalation_reason: a.escalationReason, missing_information: a.missingInformation,
+      owner_confirmation: a.ownerConfirmation, grounding: a.grounding, generator: a.generator, model: a.model, prompt_version: a.promptVersion,
+    }).select("created_at").single();
+    const at = (ins.data as { created_at?: string } | null)?.created_at;
+    return ins.error || !at ? fallback : { ...a, messageId, createdAt: at };
+  } catch { return fallback; }
+}
+
+interface AnalysisRow { message_id: string; intent: AiAnalysis["intent"]; escalate: boolean; escalation_reason: string | null; missing_information: string[] | null; owner_confirmation: string[] | null; grounding: AiAnalysis["grounding"] | null; generator: "ai" | "template"; model: string | null; prompt_version: string | null; created_at: string }
+const toAnalysis = (r: AnalysisRow): AiAnalysis => ({ messageId: r.message_id, intent: r.intent, escalate: r.escalate, escalationReason: r.escalation_reason, missingInformation: r.missing_information ?? [], ownerConfirmation: r.owner_confirmation ?? [], grounding: r.grounding ?? [], generator: r.generator, model: r.model, promptVersion: r.prompt_version, createdAt: r.created_at });
+
+/** The newest analysis of one reply; null when there is none or the table is not set up. */
+async function latestAnalysis(supabase: Sb, orgId: string, messageId: string): Promise<AiAnalysis | null> {
+  const { data, error } = await supabase.from("enquiry_ai_analyses").select("message_id, intent, escalate, escalation_reason, missing_information, owner_confirmation, grounding, generator, model, prompt_version, created_at")
+    .eq("org_id", orgId).eq("message_id", messageId).order("created_at", { ascending: false }).limit(1);
+  if (error) return null;
+  const row = ((data ?? []) as AnalysisRow[])[0];
+  return row ? toAnalysis(row) : null;
+}
+
+export type ReplyMode = "template" | "ai";
+
+/** Drafts (or re-drafts) the reply to an enquiry. mode "template" (the default) is a fixed template built from the catalogue records. mode "ai" asks the AI agent
+ *  (src/lib/b2c-ai): it reads the enquiry, the approved products and the approved FAQs, and returns a draft plus its reading (intent, escalation, missing information).
+ *  If the AI cannot produce an allowed draft nothing is saved and the refusal says why, so the person can retry or choose the template. An enquiry keeps at most one
+ *  open draft: a second request replaces its wording instead of adding another, and a draft that is already awaiting approval is never touched. Nothing is sent. */
+export async function draftReply(id: string, opts: { productId?: string | null; mode?: ReplyMode } = {}): Promise<B2cResult<{ message: EnquiryMessage; outcome: ReplyOutcome; regenerated: boolean; catalogueNotes: string[]; analysis: AiAnalysis | null }>> {
   if (!(await isLiveOrg())) return NOT_LIVE;
   const { supabase, orgId, userId } = await ctx();
   const row = await loadEnquiry(supabase, orgId, id);
@@ -188,12 +223,24 @@ export async function draftReply(id: string, opts: { productId?: string | null }
 
   const products = await liveProducts();
   if (opts.productId && !products.some((p) => p.id === opts.productId && p.status !== "archived")) return refuse("product_not_found", "Product not found.");
-  const context = analyseEnquiry(inboundText(messages)).context;
-  const recs = recommendProducts(inboundText(messages), products, { pinnedProductId: opts.productId ?? row.product_id });
-  const drafted = templateReply(context, recs);
-  const outcome: ReplyOutcome = { body: drafted.body, generator: "template", note: drafted.note, recommendations: recs, context };
-  const productId = recs[0]?.productId ?? null;
-  const fields = { body: outcome.body, status: "draft", generated_by: "template", model: null, product_id: productId, approval_id: null };
+  const text = inboundText(messages);
+  const context = analyseEnquiry(text).context;
+  const recs = recommendProducts(text, products, { pinnedProductId: opts.productId ?? row.product_id });
+
+  let outcome: ReplyOutcome;
+  let productId: string | null;
+  if (opts.mode === "ai") {
+    const r = await generateAiDraft({ text, products, faqs: await approvedFaqsForAgent(), pinnedProductId: opts.productId ?? row.product_id }, await aiRuntime());
+    if (!r.ok) return refuse(r.code === "rate_limited" ? "ai_rate_limited" : r.code === "policy_violation" ? "prohibited_claims" : "ai_unavailable", r.message);
+    const d = r.draft;
+    outcome = { body: d.reply, generator: d.usedAi ? "ai" : "template", model: d.analysis.model ?? undefined, promptVersion: d.analysis.promptVersion ?? undefined, note: d.note, recommendations: recs, context, analysis: d.analysis };
+    productId = d.analysis.grounding.find((g) => g.kind === "product")?.id ?? null; // only a product the reply is actually grounded in
+  } else {
+    const drafted = templateReply(context, recs);
+    outcome = { body: drafted.body, generator: "template", note: drafted.note, recommendations: recs, context };
+    productId = recs[0]?.productId ?? null;
+  }
+  const fields = { body: outcome.body, status: "draft", generated_by: outcome.generator, model: outcome.model ?? null, product_id: productId, approval_id: null };
 
   let saved: MessageRow;
   if (open) {
@@ -210,11 +257,13 @@ export async function draftReply(id: string, opts: { productId?: string | null }
     check(ins.error);
     saved = ins.data as MessageRow;
   }
-  const how = "template draft";
-  const product = recs[0] ? ` using ${recs[0].name}` : "";
-  await note(supabase, orgId, userId, id, `${open ? "Regenerated" : "Created"} a reply ${how}${product}; not sent`);
-  await liveLog({ agent: "b2c", action: `${open ? "Regenerated" : "Drafted"} a reply to an enquiry (${how})${product}; not sent` });
-  return { ok: true, message: toMessage(saved), outcome, regenerated: !!open, catalogueNotes: catalogueNotes(recs, context.scenario) };
+  const analysis = outcome.analysis ? await saveAnalysis(supabase, orgId, id, saved.id, outcome.analysis) : null;
+  const how = outcome.generator === "ai" ? `AI draft (${outcome.model ?? "model"})` : "template draft";
+  const product = recs[0] && !outcome.analysis ? ` using ${recs[0].name}` : "";
+  const flagged = analysis?.escalate ? "; flagged for a person to handle" : "";
+  await note(supabase, orgId, userId, id, `${open ? "Regenerated" : "Created"} a reply ${how}${product}${flagged}; not sent`);
+  await liveLog({ agent: "b2c", action: `${open ? "Regenerated" : "Drafted"} a reply to an enquiry (${how})${product}${flagged}; not sent` });
+  return { ok: true, message: toMessage(saved), outcome, regenerated: !!open, catalogueNotes: catalogueNotes(recs, context.scenario), analysis };
 }
 
 /** A person's edit of a draft (or of a rejected reply, which returns it to draft). The claim guard runs on the new text. A reply that is waiting in Approvals,

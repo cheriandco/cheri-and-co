@@ -8,11 +8,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
-  MESSAGE_STATUS_LABELS, SOURCE_LABELS, SOURCE_OPTIONS, STATUS_LABELS, STATUS_TONE, currentReply, dayText, draftOffer, failureSentence, followUpLabel, nextStep, openFollowUp,
+  INTENT_LABELS, MESSAGE_STATUS_LABELS, SOURCE_LABELS, SOURCE_OPTIONS, STATUS_LABELS, STATUS_TONE, currentReply, dayText, draftOffer, failureSentence, followUpLabel, nextStep, openFollowUp,
   replyActions, whenText,
 } from "@/lib/b2c-ui";
 import type { Customer } from "@/types";
-import type { EnquiryContext, EnquiryDetail, EnquiryFollowUp, EnquiryMessage, ProductRecommendation } from "@/types/enquiry";
+import type { AiAnalysis, EnquiryContext, EnquiryDetail, EnquiryFollowUp, EnquiryMessage, ProductRecommendation } from "@/types/enquiry";
 import { customerText, readEnquiry } from "@/lib/b2c-requirements";
 import { EnquiryReadingPanel } from "./enquiry-reading";
 import { DashboardCard, EmptyState, SectionHeader } from "./ui";
@@ -58,7 +58,7 @@ export function NewEnquiryForm() {
   return (
     <DashboardCard>
       <SectionHeader title="Log an enquiry" />
-      <p className="muted" style={{ fontSize: 12.5, margin: "0 0 12px" }}>Record what a customer asked, from any channel. Nothing is sent to the customer, and the text stays in your own database.</p>
+      <p className="muted" style={{ fontSize: 12.5, margin: "0 0 12px" }}>Record what a customer asked, from any channel. Nothing is sent to the customer. The text is stored in your own database; it leaves it only if you ask the AI for a reply, and then emails, phone numbers and links are removed first.</p>
       <form onSubmit={submit}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0 16px" }}>
           <div className="field"><label htmlFor="enq-source">Where did it come from?</label>
@@ -106,8 +106,10 @@ export function EnquiryWorkspace({ detail, customer, productName, canWrite }: { 
     return { ok: true, data: r.data };
   }
 
-  async function draft(productId?: string) {
-    const r = await run<{ note?: string }>("draft", `${base}/reply`, "POST", productId ? { productId } : {}, offer === "regenerate" ? "Draft replaced." : "Draft created.");
+  /** mode "ai": the AI agent writes it from the approved products and FAQs. mode "template": the fixed catalogue template (the safe fallback when the AI is unavailable). */
+  async function draft(mode: "ai" | "template", productId?: string) {
+    setDraftNote(null);
+    const r = await run<{ note?: string }>(mode === "ai" ? "draft-ai" : "draft", `${base}/reply`, "POST", { mode, ...(productId ? { productId } : {}) }, offer === "regenerate" ? "Draft replaced." : "Draft created.");
     if (r.ok) setDraftNote(r.data.note ?? null);
   }
   async function showProducts() {
@@ -158,12 +160,14 @@ export function EnquiryWorkspace({ detail, customer, productName, canWrite }: { 
         ))}
       </DashboardCard>
 
-      <ReplyPanel detail={detail} canWrite={canWrite} actions={actions} offer={offer} reply={reply} busy={busy} draftNote={draftNote} onDraft={() => draft()}
+      <ReplyPanel detail={detail} canWrite={canWrite} actions={actions} offer={offer} reply={reply} busy={busy} draftNote={draftNote} onDraft={(mode) => draft(mode)}
         onSave={(body) => run("edit", `${base}/messages/${reply?.id}/edit`, "POST", { body }, "Wording saved.")}
         onSubmit={() => run("submit", `${base}/messages/${reply?.id}/submit`, "POST", {}, "Sent to Approvals. Nothing has gone to the customer.")}
         onMarkSent={() => run("sent", `${base}/messages/${reply?.id}/mark-sent`, "POST", {}, "Recorded as sent by you.")} />
 
-      <RecommendationsPanel recs={recs} busy={busy === "recs"} canDraft={canWrite && offer !== "none"} onShow={showProducts} onDraftWith={(id) => draft(id)} />
+      <AiAnalysisPanel analysis={detail.aiAnalysis ?? null} replyId={reply?.id ?? null} />
+
+      <RecommendationsPanel recs={recs} busy={busy === "recs"} canDraft={canWrite && offer !== "none"} onShow={showProducts} onDraftWith={(id) => draft("template", id)} />
 
       <FollowUpPanel detail={detail} canWrite={canWrite && !closed} busy={busy}
         onCreate={(b) => run("fu-new", `${base}/follow-up`, "POST", b, "Follow-up saved.")}
@@ -194,7 +198,7 @@ function CloseControl({ detail, busy, onToggle }: { detail: EnquiryDetail; busy:
 /* ---------- the reply ---------- */
 function ReplyPanel(p: {
   detail: EnquiryDetail; canWrite: boolean; actions: ReturnType<typeof replyActions>; offer: ReturnType<typeof draftOffer>; reply: EnquiryMessage | null;
-  busy: string | null; draftNote: string | null; onDraft: () => void; onSave: (body: string) => Promise<{ ok: boolean }>; onSubmit: () => void; onMarkSent: () => void;
+  busy: string | null; draftNote: string | null; onDraft: (mode: "ai" | "template") => void; onSave: (body: string) => Promise<{ ok: boolean }>; onSubmit: () => void; onMarkSent: () => void;
 }) {
   const { reply, actions, canWrite, offer, busy } = p;
   return (
@@ -214,8 +218,11 @@ function ReplyPanel(p: {
       {reply?.status === "rejected" && <p style={{ margin: "8px 0 0", fontSize: 13, color: "var(--danger)" }}>An approver rejected this reply. Edit it, or draft a new one.</p>}
       {canWrite && offer !== "none" && (
         <div style={{ marginTop: 12 }}>
-          <button className="btn primary" disabled={busy === "draft"} onClick={p.onDraft}>{busy === "draft" ? "Drafting…" : offer === "regenerate" ? "Replace the draft with a new one" : "Draft a reply"}</button>
-          <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>{offer === "regenerate" ? "The current draft is replaced. " : ""}A draft is only a suggestion: it is never sent, and it cannot contain prices, discounts or claims.</p>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <button className="btn primary" disabled={busy === "draft-ai" || busy === "draft"} onClick={() => p.onDraft("ai")}>{busy === "draft-ai" ? "Writing with AI…" : offer === "regenerate" ? "Regenerate with AI" : "Generate AI reply"}</button>
+            <button className="btn" disabled={busy === "draft-ai" || busy === "draft"} onClick={() => p.onDraft("template")}>{busy === "draft" ? "Drafting…" : "Use the template instead"}</button>
+          </div>
+          <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>{offer === "regenerate" ? "The current draft is replaced. " : ""}A draft is only a suggestion: it is never sent. It is written only from your approved products and FAQs, and it cannot contain prices, discounts or claims. If the AI is unavailable, the template still works.</p>
         </div>
       )}
       {p.draftNote && <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>{p.draftNote}</p>}
@@ -245,6 +252,30 @@ function ReplyBody({ reply, editable, canSubmit, busy, onSave, onSubmit }: { rep
         </>
       ) : <div className="bubble out" style={{ maxWidth: "100%", whiteSpace: "pre-wrap" }}>{reply.body}</div>}
     </div>
+  );
+}
+
+/* ---------- the agent's reading of the enquiry ---------- */
+/** What the AI agent concluded about the current reply: the intent, whether a person must handle it and why, what the approved data does not cover, and what it relied on.
+ *  Anything not listed under "Based on" is NOT supported by approved business data. */
+export function AiAnalysisPanel({ analysis, replyId }: { analysis: AiAnalysis | null; replyId: string | null }) {
+  if (!analysis || !replyId || analysis.messageId !== replyId) return null;
+  const products = analysis.grounding.filter((g) => g.kind === "product").length, faqs = analysis.grounding.filter((g) => g.kind === "faq").length;
+  return (
+    <DashboardCard>
+      <SectionHeader title="Agent's reading" />
+      <p style={{ margin: "0 0 8px", fontSize: 13.5 }} data-testid="ai-intent"><b style={{ fontWeight: 500 }}>Customer intent:</b> {INTENT_LABELS[analysis.intent]}</p>
+      <p role={analysis.escalate ? "alert" : "status"} data-testid="ai-escalation" style={{ margin: "0 0 8px", fontSize: 13.5, color: analysis.escalate ? "var(--danger)" : undefined }}>
+        <b style={{ fontWeight: 500 }}>Needs a person: {analysis.escalate ? "Yes" : "No"}.</b>{analysis.escalate && analysis.escalationReason ? ` ${analysis.escalationReason}.` : ""}
+        {analysis.escalate && " Treat the draft as a starting point only."}
+      </p>
+      <p style={{ margin: "0 0 8px", fontSize: 13.5 }} data-testid="ai-grounding">
+        <b style={{ fontWeight: 500 }}>Based on:</b> {analysis.grounding.length === 0 ? "no approved product or FAQ (nothing in this reply is backed by approved data)" : `${products} approved product${products === 1 ? "" : "s"} and ${faqs} approved FAQ${faqs === 1 ? "" : "s"}`}
+      </p>
+      {analysis.missingInformation.length > 0 && <div style={{ margin: "0 0 8px", fontSize: 13.5 }} data-testid="ai-missing"><b style={{ fontWeight: 500 }}>Missing information:</b><ul style={{ margin: "4px 0 0 18px", padding: 0 }}>{analysis.missingInformation.map((m) => <li key={m}>{m}</li>)}</ul></div>}
+      {analysis.ownerConfirmation.length > 0 && <div style={{ margin: "0 0 8px", fontSize: 13.5 }} data-testid="ai-confirm"><b style={{ fontWeight: 500 }}>Confirm before sending:</b><ul style={{ margin: "4px 0 0 18px", padding: 0 }}>{analysis.ownerConfirmation.map((m) => <li key={m}>{m}</li>)}</ul></div>}
+      <p className="muted" style={{ margin: 0, fontSize: 12 }}>{analysis.generator === "ai" ? `Written by AI${analysis.model ? ` (${analysis.model})` : ""}` : "Handled by the rules: no AI was used"} · {whenText(analysis.createdAt)}. If you edit the wording, check it again yourself.</p>
+    </DashboardCard>
   );
 }
 

@@ -17,6 +17,8 @@ import { simulatorAllowed } from "@/lib/b2c-auto/simulator-guard";
 import { PurchaseIntentBadge } from "@/components/enquiry-reading";
 import { PAGE_SIZE, SOURCE_LABELS, STATUS_FILTERS, STATUS_LABELS, STATUS_TONE, clipLine, readEnquiryFilters, whenText } from "@/lib/b2c-ui";
 import { getEnquiryList, getEnquiryPage } from "@/services/b2c-view";
+import { FaqManager } from "@/components/faq-panel";
+import { FaqNotSetUpError, listFaqs } from "@/services/b2c-faq";
 
 export const metadata: Metadata = { title: "B2C Sales" };
 
@@ -65,7 +67,7 @@ async function Opportunities() {
   );
 }
 
-const TABS = [{ id: "enquiries", label: "Enquiries" }, { id: "opportunities", label: "Follow-up opportunities" }];
+const TABS = [{ id: "enquiries", label: "Enquiries" }, { id: "faqs", label: "Approved FAQs" }, { id: "opportunities", label: "Follow-up opportunities" }];
 const SETUP_HINT = "The database migrations for enquiries have not been applied yet, so there is nothing to show. Nothing is lost: apply them (see docs/B2C_SALES_AGENT.md) and this screen starts working.";
 
 /** The enquiry list: newest activity first, a status filter and paging, all kept in the URL. */
@@ -110,6 +112,16 @@ async function EnquiryList({ q, canWrite }: { q: { status?: string; offset?: str
   );
 }
 
+/** The approved FAQs the agent may use. A missing table (migration not applied) is said plainly; the agent still works from the catalogue. */
+async function FaqScreen({ canWrite, canApprove }: { canWrite: boolean; canApprove: boolean }) {
+  let faqs: Awaited<ReturnType<typeof listFaqs>> | null = null;
+  let state: "ready" | "not_set_up" | "unavailable" = "ready";
+  try { faqs = await listFaqs(); } catch (e) { state = e instanceof FaqNotSetUpError ? "not_set_up" : "unavailable"; }
+  if (state === "not_set_up") return <EmptyState title="FAQs are not set up yet" hint="The database migration for FAQs has not been applied yet. Until it is, the AI agent answers only from approved products and hands everything else to you." />;
+  if (state === "unavailable" || !faqs) return <EmptyState title="FAQs are unavailable right now" hint="They could not be read. Please try again in a moment." />;
+  return <FaqManager faqs={faqs} canWrite={canWrite} canApprove={canApprove} />;
+}
+
 /** One enquiry. A missing, other-organisation or malformed id is "not found"; a missing migration or a failed read is said plainly. */
 async function EnquiryScreen({ id, canWrite }: { id: string; canWrite: boolean }) {
   const view = await getEnquiryPage(id);
@@ -126,13 +138,14 @@ async function EnquiryScreen({ id, canWrite }: { id: string; canWrite: boolean }
 
 /** A real organisation: enquiries (the working screens) and follow-up opportunities. No sample conversations; nothing is ever sent to a customer. */
 async function LiveB2C({ q }: { q: { status?: string; offset?: string; enquiry?: string; tab?: string } }) {
-  const canWrite = can((await getAuthUser())?.role, "enquiries:write");
-  const tab = q.tab === "opportunities" ? "opportunities" : "enquiries";
+  const role = (await getAuthUser())?.role;
+  const canWrite = can(role, "enquiries:write");
+  const tab = q.tab === "opportunities" ? "opportunities" : q.tab === "faqs" ? "faqs" : "enquiries";
   return (
     <div className="stack">
-      <PageHeader eyebrow="B2C Sales Agent" title="B2C Sales" subtitle="Log customer enquiries, draft replies and follow up. A person reviews and sends every message; the app never contacts a customer." />
+      <PageHeader eyebrow="B2C Sales Agent" title="B2C Sales" subtitle="Log customer enquiries, draft replies with AI from your approved products and FAQs, and follow up. A person reviews, approves and sends every message; the app never contacts a customer." />
       {!q.enquiry && <Tabs base="/b2c" tabs={TABS} active={tab} />}
-      {q.enquiry ? <EnquiryScreen id={q.enquiry} canWrite={canWrite} /> : tab === "enquiries" ? <EnquiryList q={q} canWrite={canWrite} /> : <Opportunities />}
+      {q.enquiry ? <EnquiryScreen id={q.enquiry} canWrite={canWrite} /> : tab === "enquiries" ? <EnquiryList q={q} canWrite={canWrite} /> : tab === "faqs" ? <FaqScreen canWrite={canWrite} canApprove={can(role, "approvals:decide")} /> : <Opportunities />}
     </div>
   );
 }

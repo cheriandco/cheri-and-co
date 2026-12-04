@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { NotSetUpError, type B2cFailure, type B2cResult } from "@/services/b2c-live";
 
 const STATUS: Record<B2cFailure, number> = {
-  not_live: 404, not_found: 404, customer_not_found: 404, product_not_found: 404, invalid_state: 409, duplicate: 409, assignee_not_member: 422, prohibited_claims: 422,
+  not_live: 404, not_found: 404, customer_not_found: 404, product_not_found: 404, invalid_state: 409, duplicate: 409, assignee_not_member: 422, prohibited_claims: 422, ai_unavailable: 503, ai_rate_limited: 429,
 };
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 

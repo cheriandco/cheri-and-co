@@ -46,7 +46,46 @@ export interface EnquiryHistoryEntry { at: string; action: string }
 
 export interface Page { limit: number; offset: number; hasMore: boolean }
 
-export interface EnquiryDetail extends Enquiry { messages: EnquiryMessage[]; followUps: EnquiryFollowUp[]; history: EnquiryHistoryEntry[] }
+export interface EnquiryDetail extends Enquiry { messages: EnquiryMessage[]; followUps: EnquiryFollowUp[]; history: EnquiryHistoryEntry[];
+  /** What the AI agent concluded about the current reply (intent, escalation, missing information). null when the reply was not AI-analysed or the analysis table is not set up. */
+  aiAnalysis?: AiAnalysis | null }
+
+/** The B2C agent's reading of one enquiry. Stored append-only beside the reply it belongs to (migration 20261125). */
+export const REPLY_INTENTS = [
+  "product_enquiry", "availability_enquiry", "price_enquiry", "material_enquiry", "claims_safety_enquiry", "order_enquiry", "return_refund_replacement",
+  "complaint", "discount_request", "bulk_wholesale", "customisation_request", "influencer_collaboration", "general_enquiry", "unclear",
+] as const;
+export type ReplyIntent = (typeof REPLY_INTENTS)[number];
+
+export interface AiGrounding { kind: "product" | "faq"; id: string }
+export interface AiAnalysis {
+  messageId: string;
+  intent: ReplyIntent;
+  /** true: a person must handle this one personally. The draft is only a starting point. */
+  escalate: boolean;
+  escalationReason: string | null;
+  /** What the approved catalogue and FAQs do not say but the customer asked about. */
+  missingInformation: string[];
+  /** Statements in the reply the owner must confirm before sending. */
+  ownerConfirmation: string[];
+  /** The approved records the reply is built on. Anything not listed here is not supported by approved data. */
+  grounding: AiGrounding[];
+  generator: "ai" | "template";
+  model: string | null;
+  promptVersion: string | null;
+  createdAt: string;
+}
+
+/** An owner-written answer the agent may use. Only status "approved" is ever given to the agent. */
+export interface Faq {
+  id: string;
+  topic: string;
+  keywords: string[];
+  answer: string;
+  status: "draft" | "approved" | "archived";
+  approvedAt: string | null;
+  createdAt: string;
+}
 
 /** Contact details for a customer who is not in the CRM yet. At least a name plus one way to reach them (email, phone or Instagram handle). */
 export interface NewCustomerInput { name: string; email: string | null; phone: string | null; instagram: string | null; city: string | null }
@@ -101,6 +140,8 @@ export interface EnquiryContext {
 export interface ReplyOutcome {
   body: string;
   generator: "template" | "ai";
+  /** Present for AI drafts and for sensitive messages handled by the rules: the agent's reading of the enquiry. */
+  analysis?: Omit<AiAnalysis, "messageId" | "createdAt">;
   model?: string;
   promptVersion?: string;
   note: string;

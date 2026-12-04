@@ -1,13 +1,13 @@
 # B2C Sales Agent: enquiries, replies and follow-ups (Milestone 3, backend)
 
-Status: **FROZEN (final B2C round). Implemented and tested locally; neither database migration is applied to any hosted project.** Until the owner applies
+Status: **Implemented and tested locally; no database migration is applied to any hosted project.** AI-assisted drafting and the approved-FAQ list (Task 01, 2026-12) are described in the last section; they need `20261125000000_b2c_ai_knowledge.sql` as well. Until the owner applies
 `supabase/migrations/20261114000000_b2c_enquiries.sql` and then `supabase/migrations/20261120000000_b2c_reliability.sql` (in that order), every enquiry endpoint answers **503 "not set up yet"**. The enquiry screens are described in `docs/B2C_ENQUIRY_SCREENS.md`.
 
 ## What it does
 
 1. **Enquiries.** A team member logs what a customer asked (source, message, optional customer, optional product). Stored per organisation.
 2. **Recommendations.** Deterministic matching of the enquiry against the organisation's own `products` rows (no AI). Every result names the catalogue fields it matched on and carries only recorded values (name, category, description, status, price/stock as stored or `null`). Archived products are never offered; a stated budget excludes dearer or unpriced products; known-zero-stock products are not offered unprompted.
-3. **Reply drafts.** A template reply by default. If `AI_ENABLED=true` (off by default) and every existing gate passes (live org, prices configured, key present, spend/day/minute limits), the wording is written by OpenAI through the existing `callStructured` path. Either way the result is only a **draft**.
+3. **Reply drafts.** Two modes, chosen per click: the deterministic template, or "Generate AI reply" (see *AI-assisted drafting* below). Either way the result is only a **draft**.
 4. **Conversation history.** `enquiries` + `enquiry_messages` (direction, body, status, related product, approval link, author = customer/human/template/ai, model, timestamps, org id).
 5. **Human approval.** Submitting a draft creates a pending approval (type `B2C Reply`, `meta.kind = "b2c_reply"`) in the existing Approval Centre. Only an approver decision moves it to approved/rejected; the claim guard re-runs on approval.
 6. **Follow-ups.** A row in the existing `tasks` table (`source = "B2C enquiry"`, `related_ref = "/b2c?enquiry=<id>"`) with due date, reason, priority, optional assignee (must be a member of the organisation). One open follow-up per enquiry; history is kept in `agent_activity` (`ref_type = "enquiry"`).
@@ -16,8 +16,8 @@ Status: **FROZEN (final B2C round). Implemented and tested locally; neither data
 
 - It **never sends** anything to a customer: no WhatsApp, SMS or email integration exists. "Approved" means a person approved the wording. A person may record `mark-sent` (only when the message carries an approval of this organisation, of type `B2C Reply`, that says approved; the database refuses it otherwise) to note that they sent it themselves, outside the app. `OutboundChannel` in `src/types/enquiry.ts` is an unimplemented seam; nothing calls it.
 - It never states a price, discount, stock level, material, certification or other claim in a draft (claim guard on the template, on AI text, on edits, on submit and on approval; AI text that fails is discarded, not edited).
-- It sends **nothing the customer wrote** to OpenAI. Names in free text cannot be reliably detected, so the model receives only: brand facts, the detected intent, closed-vocabulary keywords (category/style/occasion/budget band) and the matched product records (name, category, owner description), redacted for emails/phones/links/handles. No customer record is read for a reply, and no ids, prices or stock figures are sent.
-- Complaints, refunds/returns and order-status messages get a holding reply and **never an AI call**; `context.needsHuman` is returned.
+- Customer text reaches OpenAI **only when a person clicks "Generate AI reply"**, and only after redaction of emails, links, handles and long digit runs (see below). Names in free text cannot be reliably redacted. Template drafts send nothing anywhere.
+- Complaints, refunds/returns and order-status messages get a holding reply and **never an AI-written reply**; `context.needsHuman` is returned.
 
 ## Database (proposed, not applied)
 
@@ -95,3 +95,13 @@ Rollback: drop the 7-argument function and recreate the 6-argument one from the 
 ## Applying it (owner)
 
 Paste the first migration, then the reliability migration, into the Supabase SQL Editor of a DEVELOPMENT project first (never straight to production), then smoke-test: create an enquiry, draft a reply (template), submit, approve in Approvals, `mark-sent`.
+
+## AI-assisted drafting (Task 01)
+
+- **Flow:** log enquiry -> "Generate AI reply" -> agent reads it -> owner reviews/edits -> submit for approval -> approver decides -> owner sends manually (WhatsApp click-to-chat) -> owner records "sent". Nothing is ever sent by the app.
+- **Integration:** OpenAI Responses API, server-side only (`src/lib/ai/transport.ts` is the only file that reads `OPENAI_API_KEY`), strict JSON schema, `store:false`, one attempt, timeout `AI_TIMEOUT_MS`. Model comes from `OPENAI_MODEL` (default `gpt-6-sol`). Prompt version `b2c-ai-v1`. Needs `AI_ENABLED=true`, the two `OPENAI_PRICE_*` variables and the spend/rate limits; otherwise the button returns a clear error and the template stays available.
+- **Structured result:** intent (14 categories), escalate yes/no + reason, missing information, approved facts used (product / FAQ references, resolved server-side), owner-confirmation items, reply text.
+- **Grounding:** only active/low-stock products and **approved** FAQs are given to the model. No prices or stock levels are sent, so the agent cannot state them. Complaint/refund/replacement/payment/safety, wholesale, discount, customisation and uncertain messages escalate. Anti-tarnish, waterproof, hypoallergenic and skin-safe claims are blocked by the same claim guard even if an FAQ states them.
+- **FAQs:** `enquiry_faqs` (B2C page -> "Approved FAQs"). Born as draft; only owner/admin/approver can approve (enforced by a database trigger). Drafts and archived FAQs are never sent to the agent.
+- **Analysis record:** `enquiry_ai_analyses` (append-only, no customer text).
+- **Migration:** `supabase/migrations/20261125000000_b2c_ai_knowledge.sql`, NOT applied. Until it is, FAQs answer "not set up yet" and AI drafting works from the catalogue alone.

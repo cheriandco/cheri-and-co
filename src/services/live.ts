@@ -12,6 +12,7 @@ import { liveFollowUpDraft } from "@/lib/agent-logic";
 import { AGENT_NAMES } from "@/lib/agents";
 import { followUpChangeText } from "@/lib/task-rules";
 import { scoreRetailer } from "@/lib/b2b-scoring";
+import { LEDGER_PREFIX } from "@/lib/ai/limits";
 import { duplicateMessage, findDuplicateCustomer } from "@/lib/customer-duplicates";
 import { b2cFollowUpDraft, findOpportunities, type Opportunity } from "@/lib/b2c-opportunities";
 import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
@@ -255,6 +256,21 @@ export async function liveLog(entry: { agent?: AgentKey; action: string; ref?: {
     const ref = entry.ref && entry.ref.id && UUID.test(entry.ref.id) ? { ref_type: entry.ref.type, ref_id: entry.ref.id } : {};
     await supabase.from("agent_activity").insert({ org_id: orgId, agent: entry.agent ?? null, action: entry.action.slice(0, 500), actor_id: userId, ...ref });
   } catch { /* history is best effort */ }
+}
+
+/** AI usage ledger rows (agent_activity lines written by reserveAiCall) of the signed-in user's organisation since `sinceIso`. Read through the user's own session, so RLS applies. */
+export async function liveAiUsage(sinceIso: string): Promise<{ action: string; at: string }[]> {
+  const { supabase, orgId } = await ctx();
+  const rows = await allRows<{ action: string; created_at: string }>((from, to) => supabase.from("agent_activity").select("action, created_at")
+    .eq("org_id", orgId).like("action", `${LEDGER_PREFIX}%`).gte("created_at", sinceIso).order("created_at").order("id").range(from, to));
+  return rows.map((r) => ({ action: r.action, at: r.created_at }));
+}
+
+/** Unlike liveLog this THROWS on failure: an AI call whose reservation could not be recorded must not go ahead. */
+export async function liveAiRecord(action: string, agent: AgentKey): Promise<void> {
+  const { supabase, orgId, userId } = await ctx();
+  const { error } = await supabase.from("agent_activity").insert({ org_id: orgId, agent, action: action.slice(0, 500), actor_id: userId });
+  if (error) fail(error);
 }
 
 /** The parts of the app's Store that live in the database. Everything else is empty on purpose: a live organisation

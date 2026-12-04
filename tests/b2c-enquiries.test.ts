@@ -1217,3 +1217,271 @@ describe("freeze round: signed-out access, AI timeout and malformed output, data
     expect(mine("customers").filter((c) => c.email === "dup@example.com")).toHaveLength(1);
   });
 });
+
+/* ---------- AI-assisted drafts (OpenAI replaced by a scripted fake transport) and the approved-FAQ API ---------- */
+
+import { __setAiTransportForTests } from "@/services/ai-runtime";
+import { GET as faqList, POST as faqCreate } from "@/app/api/b2c/faqs/route";
+import { PATCH as faqPatch } from "@/app/api/b2c/faqs/[id]/route";
+import { fakeTransport, okBody } from "./helpers/fake-openai";
+
+const FAQ_OWN = "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f1";
+const FAQ_DRAFT = "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f2";
+const FAQ_FOREIGN = "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f3";
+const GOOD_AI = { intent: "product_enquiry", reply: "Thank you for your message. Our Pearl hoop earrings are small pearl hoops. Would you like to know more?\n\nCheri & Co.", escalate: false, escalation_reason: null, missing_information: [], owner_confirmation: [], grounding: [{ kind: "product", ref: "P1" }] };
+
+describe("AI-assisted drafts through the B2C API", () => {
+  const aiOn = (...steps: Parameters<typeof fakeTransport>) => {
+    vi.stubEnv("AI_ENABLED", "true"); vi.stubEnv("OPENAI_PRICE_INPUT_USD_PER_MTOK", "5"); vi.stubEnv("OPENAI_PRICE_OUTPUT_USD_PER_MTOK", "20"); vi.stubEnv("OPENAI_MODEL", "test-model");
+    const t = fakeTransport(...steps);
+    __setAiTransportForTests(t.transport);
+    return t;
+  };
+  afterEach(() => { __setAiTransportForTests(undefined); });
+  const askAi = (id: string, extra: Record<string, unknown> = {}) => act(id, "reply", { mode: "ai", ...extra });
+  const outbound = () => mine("enquiry_messages").filter((m) => m.direction === "outbound");
+
+  it("an AI draft is saved as a draft authored by the AI, with the model, the grounded product, and the agent's reading stored beside it", async () => {
+    const t = aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const r = await askAi(e.id);
+    expect(r.status).toBe(200);
+    const body = await json(r);
+    expect(body).toMatchObject({ generator: "ai", model: "test-model", regenerated: false });
+    expect(body.data).toMatchObject({ direction: "outbound", status: "draft", generatedBy: "ai", model: "test-model", productId: P_HOOP });
+    expect(body.analysis).toMatchObject({ intent: "product_enquiry", escalate: false, grounding: [{ kind: "product", id: P_HOOP }], generator: "ai" });
+    expect(t.calls).toHaveLength(1);
+    expect(mine("enquiry_ai_analyses")).toHaveLength(1);
+    expect(mine("agent_activity").some((x) => String(x.action).startsWith("AI call v1"))).toBe(true);   // reserved against the usage ledger
+    const one = (await json(await getOne(e.id))).data;
+    expect(one.aiAnalysis).toMatchObject({ messageId: body.data.id, intent: "product_enquiry", escalate: false });
+    expect(mine("approvals")).toHaveLength(0);                                                            // a draft is not an approval; nothing is sent
+  });
+
+  it("regenerating replaces the same draft and keeps the analyses as append-only history", async () => {
+    aiOn(okBody(GOOD_AI), okBody({ ...GOOD_AI, reply: "Thank you for your message. These small pearl hoops may suit you. Shall we tell you more?\n\nCheri & Co." }));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const a = await json(await askAi(e.id));
+    const b = await json(await askAi(e.id));
+    expect(b.regenerated).toBe(true);
+    expect(b.data.id).toBe(a.data.id);
+    expect(outbound()).toHaveLength(1);
+    expect(mine("enquiry_ai_analyses")).toHaveLength(2);
+  });
+
+  it("OpenAI failing returns a clear error, saves nothing, and the template fallback still works", async () => {
+    aiOn({ status: 500, body: { error: { message: "internal secret detail" } } });
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const r = await askAi(e.id);
+    expect(r.status).toBe(503);
+    const body = await json(r);
+    expect(body.error).toMatch(/AI draft could not be made/);
+    expect(JSON.stringify(body)).not.toMatch(/internal secret detail/);
+    expect(outbound()).toHaveLength(0);
+    expect(mine("enquiries")[0].status).toBe("new");
+    const fallback = await act(e.id, "reply", { mode: "template" });
+    expect(fallback.status).toBe(200);
+    expect((await json(fallback)).generator).toBe("template");
+    expect(outbound()).toHaveLength(1);
+  });
+
+  it("a rate limit from OpenAI is a 429 with a plain explanation; a timeout is a 503", async () => {
+    aiOn({ status: 429, body: { error: { message: "rate" } } }, Object.assign(new Error("aborted"), { name: "AbortError" }));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const a = await askAi(e.id);
+    expect(a.status).toBe(429);
+    expect((await json(a)).error).toMatch(/busy|rate limit/i);
+    expect((await askAi(e.id)).status).toBe(503);
+    expect(outbound()).toHaveLength(0);
+  });
+
+  it("AI switched off (the default) or not configured: mode ai answers 503 and the default (template) path is unchanged", async () => {
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const off = await askAi(e.id);
+    expect(off.status).toBe(503);
+    expect((await json(off)).error).toMatch(/switched off/);
+    const plain = await act(e.id, "reply", {});
+    expect(plain.status).toBe(200);
+    expect((await json(plain)).generator).toBe("template");
+  });
+
+  it("an AI reply that states a claim or price is refused with 422 and nothing is saved", async () => {
+    aiOn(okBody({ ...GOOD_AI, reply: "Our Pearl hoop earrings are waterproof and only ₹1499 today.\n\nCheri & Co." }));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const r = await askAi(e.id);
+    expect(r.status).toBe(422);
+    expect(outbound()).toHaveLength(0);
+    expect(mine("enquiry_ai_analyses")).toHaveLength(0);
+  });
+
+  it("a refund request is escalated: the AI is not called, a holding reply is saved, and the reason is stored", async () => {
+    const t = aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("I want a refund for my earrings, they arrived broken");
+    const r = await askAi(e.id);
+    expect(r.status).toBe(200);
+    const body = await json(r);
+    expect(t.calls).toHaveLength(0);
+    expect(body).toMatchObject({ generator: "template" });
+    expect(body.data.generatedBy).toBe("template");
+    expect(body.analysis).toMatchObject({ escalate: true, generator: "template" });
+    expect(String(body.analysis.escalationReason)).toBeTruthy();
+    expect(String(body.data.body)).not.toMatch(/refund (will|is)|replacement (will|is)/i);
+  });
+
+  it("only this organisation's APPROVED FAQs are given to the model (not drafts, archived or another organisation's)", async () => {
+    const t = aiOn(okBody({ ...GOOD_AI, intent: "general_enquiry", reply: "Thank you for your message. Yes, you can ask us to pack your order as a gift.\n\nCheri & Co.", grounding: [{ kind: "faq", ref: "F1" }] }));
+    const mk = (id: string, org: string, status: string, topic: string) => ({ id, org_id: org, topic, keywords: ["gift"], answer: `${topic}: Please ask us to pack it as a gift.`, status, approved_at: null, created_at: stamp });
+    db.t.enquiry_faqs = [mk(FAQ_OWN, ORG, "approved", "OwnApproved"), mk(FAQ_DRAFT, ORG, "draft", "OwnDraft"), mk("f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f4", ORG, "archived", "OwnArchived"), mk(FAQ_FOREIGN, OTHER, "approved", "ForeignApproved")];
+    const e = await newEnquiry("Can you gift wrap my order? I like the pearl hoop earrings");
+    const r = await askAi(e.id);
+    expect(r.status).toBe(200);
+    const sent = JSON.parse(String(t.calls[0].body.input)) as { approved_faqs: { topic: string }[] };
+    expect(sent.approved_faqs.map((f) => f.topic)).toEqual(["OwnApproved"]);
+    expect(JSON.stringify(t.calls[0].body)).not.toMatch(/ForeignApproved|OwnDraft|OwnArchived|Foreign hoop|Old pearl studs/);
+    expect((await json(r)).analysis.grounding).toEqual([{ kind: "faq", id: FAQ_OWN }]);
+  });
+
+  it("a missing FAQ table (migration not applied) is not fatal: the AI works from the catalogue alone", async () => {
+    const t = aiOn(okBody(GOOD_AI));
+    db.missing = "enquiry_faqs";
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    expect((await askAi(e.id)).status).toBe(200);
+    expect(JSON.parse(String(t.calls[0].body.input)).approved_faqs).toEqual([]);
+  });
+
+  it("access control: signed out 401, viewer 403, a demo organisation 404, another organisation's member 404 - and the model is never called", async () => {
+    const t = aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    db.signedOut = true;
+    try { expect((await askAi(e.id)).status).toBe(401); } finally { db.signedOut = false; }
+    setRole("viewer");
+    expect((await askAi(e.id)).status).toBe(403);
+    setRole("owner");
+    db.t.memberships = [{ user_id: "u1", org_id: OTHER, role: "owner", organizations: { is_demo: false } }];
+    expect((await askAi(e.id)).status).toBe(404);
+    db.t.memberships = [{ user_id: "u1", org_id: ORG, role: "owner", organizations: { is_demo: true } }];
+    expect((await askAi(e.id)).status).toBe(404);
+    expect(t.calls).toHaveLength(0);
+    expect(outbound()).toHaveLength(0);
+  });
+
+  it("the organisation comes from the session: a client-supplied org id or model is ignored", async () => {
+    const t = aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const r = await askAi(e.id, { orgId: OTHER, org_id: OTHER, model: "gpt-evil" });
+    expect(r.status).toBe(200);
+    expect(outbound().every((m) => m.org_id === ORG)).toBe(true);
+    expect((t.calls[0].body as { model: string }).model).toBe("test-model");
+  });
+
+  it("an invalid mode is a 400", async () => {
+    const e = await newEnquiry();
+    expect((await act(e.id, "reply", { mode: "robot" })).status).toBe(400);
+  });
+
+  it("approve: an AI draft goes to Approvals marked as AI-assisted, an approver approves it, and only then can the person record that they sent it", async () => {
+    aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const d = (await json(await askAi(e.id))).data;
+    expect((await msg(e.id, d.id, "mark-sent")).status).toBe(409);                                       // not approved yet
+    expect((await msg(e.id, d.id, "submit")).status).toBe(200);
+    expect(mine("approvals")[0]).toMatchObject({ type: "B2C Reply", status: "pending" });
+    expect((mine("approvals")[0].meta as Record<string, unknown>)).toMatchObject({ aiAssisted: true, aiModel: "test-model", allowedClaims: [] });
+    await decideApproval(String(mine("approvals")[0].id), "approve", "ok");
+    expect(((await json(await getOne(e.id))).data.messages.find((m: { id: string }) => m.id === d.id)).status).toBe("approved");
+    expect((await msg(e.id, d.id, "mark-sent")).status).toBe(200);
+    const final = (await json(await getOne(e.id))).data;
+    expect(final.status).toBe("replied");
+    expect(final.messages.find((m: { id: string }) => m.id === d.id)).toMatchObject({ status: "sent_manually", generatedBy: "ai" });
+  });
+
+  it("reject: a rejected AI draft returns to the owner, who can edit it or regenerate; it cannot be recorded as sent", async () => {
+    aiOn(okBody(GOOD_AI), okBody({ ...GOOD_AI, reply: "Thank you for your message. These small pearl hoops may suit you well. Shall we tell you more?\n\nCheri & Co." }));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const d = (await json(await askAi(e.id))).data;
+    await msg(e.id, d.id, "submit");
+    await decideApproval(String(mine("approvals")[0].id), "reject", "tone");
+    expect((await msg(e.id, d.id, "mark-sent")).status).toBe(409);
+    const again = await json(await askAi(e.id));
+    expect(again.data.id).toBe(d.id);
+    expect(again.data.status).toBe("draft");
+    expect(again.regenerated).toBe(true);
+  });
+
+  it("a person's edit after an AI draft is claim-checked and becomes the person's own wording", async () => {
+    aiOn(okBody(GOOD_AI));
+    const e = await newEnquiry("Do you have pearl hoop earrings?");
+    const d = (await json(await askAi(e.id))).data;
+    expect((await msg(e.id, d.id, "edit", { body: "These are waterproof and anti-tarnish." })).status).toBe(422);
+    const ok = await msg(e.id, d.id, "edit", { body: "Thank you for writing in. The pearl hoops are available to view on request.\n\nCheri & Co." });
+    expect(ok.status).toBe(200);
+    expect((await json(ok)).data.generatedBy).toBe("human");
+  });
+});
+
+describe("approved FAQs API", () => {
+  const post = (url: string, body: unknown, method = "POST") => new Request(url, { method, headers, body: JSON.stringify(body) });
+  const create = (body: unknown) => faqCreate(post("https://app.test/api/b2c/faqs", body));
+  const patch = (id: string, body: unknown) => faqPatch(post(`https://app.test/api/b2c/faqs/${id}`, body, "PATCH"), { params: Promise.resolve({ id }) });
+  const faqs = () => mine("enquiry_faqs");
+
+  it("a new FAQ is always a draft, even if the request asks for approved", async () => {
+    const r = await create({ topic: "Gifting", answer: "Yes, we can pack your order as a gift.", keywords: "Gift, gifting, box", status: "approved" });
+    expect(r.status).toBe(201);
+    const body = await json(r);
+    expect(body.data).toMatchObject({ topic: "Gifting", status: "draft" });
+    expect(faqs()[0]).toMatchObject({ status: "draft", org_id: ORG, keywords: ["gift", "gifting", "box"] });
+  });
+
+  it("an FAQ that states a price, offer or claim is refused with the reasons", async () => {
+    for (const answer of ["It costs ₹999.", "We offer 20% off.", "It is waterproof and anti-tarnish."]) {
+      const r = await create({ topic: "T", answer });
+      expect(r.status, answer).toBe(422);
+      expect((await json(r)).issues.length).toBeGreaterThan(0);
+    }
+    expect(faqs()).toHaveLength(0);
+  });
+
+  it("validates the payload", async () => {
+    for (const bad of [null, {}, { topic: "", answer: "x" }, { topic: "t", answer: "" }, { topic: "t", answer: "x".repeat(1001) }, { topic: "<b>", answer: "x" }, { topic: "t", answer: "x", keywords: Array(21).fill("a") }]) {
+      expect([400, 422], JSON.stringify(bad)?.slice(0, 40)).toContain((await create(bad)).status);
+    }
+    expect((await patch(FAQ_OWN, { status: "published" })).status).toBe(400);
+    expect((await patch(FAQ_OWN, {})).status).toBe(400);
+  });
+
+  it("only an owner, admin or approver can approve; staff can draft and edit but not approve; viewers cannot write", async () => {
+    const made = (await json(await create({ topic: "Gifting", answer: "Yes, we can pack your order as a gift." }))).data;
+    setRole("staff");
+    expect((await patch(made.id, { status: "approved" })).status).toBe(403);
+    expect((await patch(made.id, { topic: "Gift packing" })).status).toBe(200);
+    expect(faqs()[0].status).toBe("draft");
+    setRole("viewer");
+    expect((await create({ topic: "T", answer: "x" })).status).toBe(403);
+    expect((await patch(made.id, { topic: "Z" })).status).toBe(403);
+    expect((await faqList()).status).toBe(200);
+    setRole("approver");
+    const ok = await patch(made.id, { status: "approved" });
+    expect(ok.status).toBe(200);
+    expect((await json(ok)).data.status).toBe("approved");
+  });
+
+  it("signed out is 401; a demo organisation is 404; another organisation's FAQ cannot be read or changed", async () => {
+    db.t.enquiry_faqs = [{ id: FAQ_FOREIGN, org_id: OTHER, topic: "Foreign", keywords: [], answer: "x", status: "approved", approved_at: null, created_at: stamp }];
+    expect((await patch(FAQ_FOREIGN, { status: "archived" })).status).toBe(404);
+    expect(db.t.enquiry_faqs[0].status).toBe("approved");
+    const list = (await json(await faqList())).data as { id: string }[];
+    expect(list.map((f) => f.id)).not.toContain(FAQ_FOREIGN);
+    db.signedOut = true;
+    try { for (const r of [await faqList(), await create({ topic: "T", answer: "x" }), await patch(FAQ_FOREIGN, { topic: "x" })]) expect(r.status).toBe(401); } finally { db.signedOut = false; }
+    db.t.memberships = [{ user_id: "u1", org_id: ORG, role: "owner", organizations: { is_demo: true } }];
+    expect((await faqList()).status).toBe(404);
+    expect((await create({ topic: "T", answer: "x" })).status).toBe(404);
+  });
+
+  it("a missing FAQ table answers 503 'not set up'", async () => {
+    db.missing = "enquiry_faqs";
+    expect((await faqList()).status).toBe(503);
+    expect((await create({ topic: "T", answer: "x" })).status).toBe(503);
+  });
+});

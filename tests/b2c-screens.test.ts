@@ -135,8 +135,9 @@ describe("enquiry workspace markup", () => {
     expect(html).toMatch(/Do you have a pearl necklace\?/);
     expect(html).toMatch(/href="\/customers\/cccccccc-0000-4000-8000-000000000001"/);
     expect(html).toMatch(/Asha Rao/);
-    expect(html).toMatch(/Draft a reply/);
-    expect(html).toMatch(/never sent, and it cannot contain prices/);
+    expect(html).toMatch(/Generate AI reply/);
+    expect(html).toMatch(/Use the template instead/);        // the safe fallback is always offered beside the AI button
+    expect(html).toMatch(/never sent\. .*cannot contain prices/);
     expect(html).not.toMatch(/Save wording|Send to Approvals|I sent this reply/);
     expect(html).toMatch(/Add follow-up/);
   });
@@ -145,7 +146,8 @@ describe("enquiry workspace markup", () => {
     expect(html).toMatch(/<textarea[^>]*id="reply-text"/);
     expect(html).toMatch(/Save wording/);
     expect(html).toMatch(/Send to Approvals/);
-    expect(html).toMatch(/Replace the draft with a new one/);
+    expect(html).toMatch(/Regenerate with AI/);
+    expect(html).toMatch(/Use the template instead/);
     expect(html).toMatch(/The current draft is replaced/);
     expect(html).toMatch(/Template draft/);
     expect(html).toMatch(/<button class="btn"[^>]*disabled=""[^>]*>Save wording/); // unchanged text: nothing to save yet
@@ -154,7 +156,7 @@ describe("enquiry workspace markup", () => {
     const html = render(detail("awaiting_approval", "pending_approval"));
     expect(html).toMatch(/href="\/approvals"/);
     expect(html).toMatch(/Nothing is sent to the customer/);
-    expect(html).not.toMatch(/id="reply-text"|Draft a reply|Replace the draft|Send to Approvals/);
+    expect(html).not.toMatch(/id="reply-text"|Draft a reply|Replace the draft|Generate AI reply|Regenerate with AI|Use the template instead|Send to Approvals/);
     expect(html).toMatch(/<button class="btn sm"[^>]*disabled=""[^>]*>Close enquiry/);
     expect(html).toMatch(/Not while a reply is waiting in Approvals/);
   });
@@ -180,13 +182,13 @@ describe("enquiry workspace markup", () => {
     const html = render(detail("closed", "draft", { followUps: [fu()] }));
     expect(html).toMatch(/Reopen enquiry/);
     expect(html).toMatch(/This enquiry is closed/);
-    expect(html).not.toMatch(/Draft a reply|Replace the draft|id="reply-text"|Mark done|Add follow-up/);
+    expect(html).not.toMatch(/Draft a reply|Replace the draft|Generate AI reply|Regenerate with AI|Use the template instead|id="reply-text"|Mark done|Add follow-up/);
   });
   it("a viewer reads everything and sees no control that writes", () => {
     const html = render(detail("draft_ready", "draft", { followUps: [fu()] }), false);
     expect(html).toMatch(/Your role can read enquiries but not change them/);
     expect(html).toMatch(/Hello Asha, thank you for asking\./);
-    expect(html).not.toMatch(/<textarea|Save wording|Send to Approvals|Draft a reply|Replace the draft|Close enquiry|Mark done|Add follow-up|Show matching products.*disabled/);
+    expect(html).not.toMatch(/<textarea|Save wording|Send to Approvals|Draft a reply|Replace the draft|Generate AI reply|Regenerate with AI|Use the template instead|Close enquiry|Mark done|Add follow-up|Show matching products.*disabled/);
   });
   it("follow-ups: an open one offers done and postpone and blocks a second; with none open a new one can be added; done ones can be reopened", () => {
     const open = render(detail("new", null, { followUps: [fu()] }));

@@ -419,16 +419,19 @@ describe("no live integrations or publishing in source", () => {
   const text = (re: RegExp) => files.filter((f) => re.test(readFileSync(f, "utf8"))).map((f) => f.replace(process.cwd(), ""));
 
   // Owner decision (2026-11): OpenAI is the AI provider. It is allowed ONLY in the audited AI files below; the public demo path never uses it.
-  const AI_FILES = /[\\/]src[\\/](lib[\\/]ai[\\/]|lib[\\/]content-agent[\\/](ai|ai-prompt)\.ts|lib[\\/]content-studio[\\/]|types[\\/]content-agent\.ts|services[\\/](content-ai|content-studio|ai-ledger|index)\.ts|components[\\/](content-agent-panel|content-studio)\.tsx|app[\\/]\(app\)[\\/]settings[\\/]page\.tsx)/;
+  const AI_FILES = /[\\/]src[\\/](lib[\\/]ai[\\/]|lib[\\/]b2c-ai[\\/]|lib[\\/]content-agent[\\/](ai|ai-prompt)\.ts|lib[\\/]content-studio[\\/]|types[\\/]content-agent\.ts|services[\\/](content-ai|content-studio|ai-ledger|ai-runtime|index)\.ts|components[\\/](content-agent-panel|content-studio)\.tsx|app[\\/]\(app\)[\\/]settings[\\/]page\.tsx)/;
 
   it("mentions OpenAI or the model name only in the audited AI files", () => {
     expect(files.length).toBeGreaterThan(20);
     expect(text(/openai|gpt-?\d|chatgpt/i).filter((f) => !AI_FILES.test(f))).toEqual([]);
   });
 
-  it("the MVP tree reads no OpenAI key and names no provider host (the OpenAI pilot is not part of the delivery)", () => {
-    expect(text(/OPENAI_API_KEY/)).toEqual([]);
-    expect(text(/api\.openai\.com/)).toEqual([]);
+  // The B2C Sales Agent uses OpenAI server-side (owner decision, 2026-12). Exactly ONE file may read the key or name the provider host: the transport.
+  // Every other file receives a transport function, so no other module can reach the network or the key.
+  it("only the AI transport reads the OpenAI key or names the provider host", () => {
+    const only = (re: RegExp) => text(re).map((f) => f.split("\\").join("/"));
+    expect(only(/OPENAI_API_KEY/)).toEqual(["/src/lib/ai/transport.ts"]);
+    expect(only(/api\.openai\.com/)).toEqual(["/src/lib/ai/transport.ts"]);
   });
 
   it("has no Anthropic SDK, endpoint or key read", () => {

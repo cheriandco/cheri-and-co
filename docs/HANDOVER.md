@@ -36,7 +36,7 @@ Real-PostgreSQL concurrency suites run only when `CHERI_PG_MODULES` points at an
 Staging Supabase project and Ayush's owner account; approved product catalogue and FAQ; hosting target and environment values (`.env.example` lists the names only). Instagram, WhatsApp automation and Tally access stay out until separately approved.
 
 ## Staging verification checklist (run on a staging project, not production)
-1. Apply migrations in order (`supabase/migrations`, 20261101 → 20261123; 20261111 and 20261124 are intentionally absent). `docs/security_hardening_preapply_audit.sql` first, `docs/security_hardening_live_check.sql` after.
+1. Apply migrations in order (`supabase/migrations`, 20261101 → 20261125; 20261111 and 20261124 are intentionally absent; 20261125 adds approved FAQs and the AI analysis record). `docs/security_hardening_preapply_audit.sql` first, `docs/security_hardening_live_check.sql` after.
 2. Set `AUTH_MODE=required`, `DEMO_COOKIE_SECRET` (32+ chars), Supabase URL and anon key. No service-role key, no AI/Amazon/Google values.
 3. Sign in as the owner; create an organisation membership; confirm sign-out and that every page and API returns 401 when signed out.
 4. Create a second test organisation and user: confirm neither can read or write the other's customers, retailers, enquiries, tasks, approvals.

@@ -140,7 +140,11 @@ export function parseFollowUpInput(b: Record<string, unknown> | null, now = new 
   return { ok: true, value: { dueDate: date, reason, assigneeId, priority } };
 }
 
-export function parseReplyInput(b: Record<string, unknown> | null): { ok: true; value: { productId: string | null } } | { ok: false; error: string } {
+/** { productId?, mode? }. mode "ai" asks the AI agent for the draft; the default "template" is the fixed catalogue template (the safe fallback). */
+export function parseReplyInput(b: Record<string, unknown> | null): { ok: true; value: { productId: string | null; mode: "template" | "ai" } } | { ok: false; error: string } {
   const productId = optionalUuid(b?.productId);
-  return productId === undefined ? { ok: false, error: "That product id is not valid." } : { ok: true, value: { productId } };
+  if (productId === undefined) return { ok: false, error: "That product id is not valid." };
+  const mode = b?.mode;
+  if (mode !== undefined && mode !== "template" && mode !== "ai") return { ok: false, error: "mode must be \"ai\" or \"template\"." };
+  return { ok: true, value: { productId, mode: mode ?? "template" } };
 }

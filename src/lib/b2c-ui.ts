@@ -1,7 +1,7 @@
 /** B2C enquiry screens: the pure rules the screens follow. No I/O, no React. The server still decides what is allowed (state guards live in the database);
  *  these rules only decide what to OFFER and how to WORD it, so a person is never shown a button the server will refuse for a predictable reason.
  *  Nothing on these screens sends a message to a customer: "approved" means a person approved the wording, "sent" means a person says they sent it outside the app. */
-import { ENQUIRY_SOURCES, ENQUIRY_STATUSES, type EnquiryDetail, type EnquiryFollowUp, type EnquiryMessage, type EnquirySource, type EnquiryStatus, type MessageStatus } from "@/types/enquiry";
+import { ENQUIRY_SOURCES, ENQUIRY_STATUSES, type ReplyIntent, type EnquiryDetail, type EnquiryFollowUp, type EnquiryMessage, type EnquirySource, type EnquiryStatus, type MessageStatus } from "@/types/enquiry";
 
 export const SOURCE_LABELS: Record<EnquirySource, string> = {
   instagram: "Instagram", whatsapp: "WhatsApp", email: "Email", phone: "Phone call", website: "Website", walk_in: "Walk-in", marketplace: "Marketplace", other: "Other",
@@ -21,6 +21,13 @@ export const MESSAGE_STATUS_LABELS: Record<MessageStatus, string> = {
 };
 
 export const STATUS_FILTERS: { id: string; label: string }[] = [{ id: "all", label: "All" }, ...ENQUIRY_STATUSES.map((s) => ({ id: s, label: STATUS_LABELS[s] }))];
+
+export const INTENT_LABELS: Record<ReplyIntent, string> = {
+  product_enquiry: "Product enquiry", availability_enquiry: "Availability enquiry", price_enquiry: "Price enquiry", material_enquiry: "Material enquiry",
+  claims_safety_enquiry: "Anti-tarnish / waterproof / skin-safety enquiry", order_enquiry: "Order-related enquiry", return_refund_replacement: "Return, refund or replacement",
+  complaint: "Complaint", discount_request: "Discount request", bulk_wholesale: "Bulk or wholesale enquiry", customisation_request: "Customisation request",
+  influencer_collaboration: "Influencer or collaboration enquiry", general_enquiry: "General enquiry", unclear: "Unclear intent",
+};
 
 export const PAGE_SIZE = 25;
 export interface EnquiryFilters { status: EnquiryStatus | "all"; offset: number }

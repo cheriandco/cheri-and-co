@@ -22,7 +22,7 @@ export type EscalationCategory = (typeof ESCALATION_CATEGORIES)[number];
 export interface ApprovedFaq { id: string; topic: string; keywords: readonly string[]; answer: string; approvedBy: string }
 
 /** Checked in this order; the first match decides. These always go to a person, even when an approved FAQ would also match. */
-const HARD: readonly { category: EscalationCategory; pattern: RegExp; reason: string; next: string; priority: "high" | "medium" }[] = [
+export const HARD: readonly { category: EscalationCategory; pattern: RegExp; reason: string; next: string; priority: "high" | "medium" }[] = [
   { category: "angry_or_abusive", pattern: /\b(fraud|scam|scammers?|cheat(ed|ing|ers?)?|worst|useless|idiot|stupid|fuck\w*|bakwas|bekar|chor|ghatiya|rubbish)\b|!{3,}/i, reason: "The customer is angry or abusive", next: "Call or write personally, calmly, and do not use a template", priority: "high" },
   { category: "legal_invoice_gst", pattern: /\b(gst|gstin|invoice|tax invoice|legal|lawyer|consumer court|bill copy)\b/i, reason: "A legal, invoice or GST matter", next: "Answer from Tally records; do not reply from memory", priority: "high" },
   { category: "refund_or_replacement", pattern: /\b(refund|replacement|replace|exchange|money back|return (it|this|the))\b|paisa wapas/i, reason: "A refund, replacement or return request", next: "Check the order in Tally, then decide and reply personally", priority: "high" },
@@ -36,7 +36,7 @@ const HARD: readonly { category: EscalationCategory; pattern: RegExp; reason: st
 ];
 
 /** Claims no one has approved. An approved FAQ on the same topic may answer these; nothing else may. */
-const CLAIM_WORDS = /\b(anti[- ]?tarnish|tarnish\w*|waterproof|water[- ]?resistant|rust\w*|fade\w*|colou?r (change|fade)|long[- ]?lasting|durab\w*|genuine|real (gold|silver)|925|pure)\b/i;
+export const CLAIM_WORDS = /\b(anti[- ]?tarnish|tarnish\w*|waterproof|water[- ]?resistant|rust\w*|fade\w*|colou?r (change|fade)|long[- ]?lasting|durab\w*|genuine|real (gold|silver)|925|pure)\b/i;
 
 export type Decision =
   | { mode: "auto"; basis: "faq" | "catalogue"; reply: string; faqId: string | null; productIds: string[]; language: Language }
