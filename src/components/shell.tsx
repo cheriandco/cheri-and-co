@@ -6,8 +6,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BarChart3, Bell, Building2, CheckCircle2, ChevronDown, ClipboardList, Gem, LayoutDashboard,
-  Megaphone, Menu, MessageCircleHeart, Search, Settings, ShoppingBag, Store, Users, UsersRound, X,
+  LogOut, Megaphone, Menu, MessageCircleHeart, Search, Settings, ShoppingBag, Store, Users, UsersRound, X,
 } from "lucide-react";
+import { signOutAction } from "@/app/login/actions";
 import { Avatar } from "./ui";
 import type { AppNotification, User } from "@/types";
 
@@ -16,8 +17,8 @@ const NAV = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     { href: "/b2c", label: "B2C Sales", icon: MessageCircleHeart },
     { href: "/b2b", label: "B2B Leads", icon: Building2 },
-    { href: "/amazon", label: "Amazon Intelligence", icon: ShoppingBag },
-    { href: "/content", label: "Content & Marketing", icon: Megaphone },
+    { href: "/amazon", label: "Amazon Intelligence", icon: ShoppingBag, parked: true },
+    { href: "/content", label: "Content & Marketing", icon: Megaphone, parked: true },
     { href: "/crm", label: "CRM & Sales Ops", icon: UsersRound },
     { href: "/approvals", label: "Approvals", icon: CheckCircle2, badge: true },
   ],
@@ -33,8 +34,12 @@ const NAV = [
 
 interface SearchItem { label: string; hint: string; href: string }
 
-export function AppShell({ user, notifications, searchIndex, pending, children }: {
-  user: User; notifications: AppNotification[]; searchIndex: SearchItem[]; pending: number; children: ReactNode;
+export function AppShell({ user, notifications, searchIndex, pending, canSignOut = false, canResetDemo = false, children }: {
+  user: User; notifications: AppNotification[]; searchIndex: SearchItem[]; pending: number;
+  /** True only when sign-in is required; the public demo has no session to end. */
+  canSignOut?: boolean;
+  /** True only for the sample demo: shows the control that forgets this visitor's demo changes. */
+  canResetDemo?: boolean; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
@@ -59,6 +64,7 @@ export function AppShell({ user, notifications, searchIndex, pending, children }
                   <Link key={n.href} href={n.href} aria-current={active ? "page" : undefined} onClick={() => setOpen(false)}>
                     <n.icon size={18} strokeWidth={1.5} />
                     {n.label}
+                    {"parked" in n && <span className="count" style={{ background: "transparent", color: "inherit", opacity: 0.7, fontSize: 10.5 }} title="Parked: not part of this handover">Parked</span>}
                     {"badge" in n && pending > 0 && <span className="count" aria-label={`${pending} pending`}>{pending}</span>}
                   </Link>
                 );
@@ -66,10 +72,16 @@ export function AppShell({ user, notifications, searchIndex, pending, children }
             </div>
           ))}
         </nav>
+        {canResetDemo && <ResetDemo />}
         <div className="userbox">
           <Avatar name={user.name} />
           <div className="who"><b>{user.name}</b><span>{user.role}</span></div>
           <button aria-label="Account menu" title="Account menu"><ChevronDown size={16} /></button>
+          {canSignOut && (
+            <form action={signOutAction} style={{ display: "contents" }}>
+              <button type="submit" aria-label="Sign out" title="Sign out"><LogOut size={16} /></button>
+            </form>
+          )}
         </div>
       </aside>
       {open && <div className="scrim" onClick={() => setOpen(false)} aria-hidden />}
@@ -77,6 +89,33 @@ export function AppShell({ user, notifications, searchIndex, pending, children }
         <Topbar notifications={notifications} searchIndex={searchIndex} onMenu={() => setOpen(true)} />
         <main className="content" id="main">{children}</main>
       </div>
+    </div>
+  );
+}
+
+/** Forgets this visitor's demo changes (approvals, tasks, pipeline moves) and returns the sample data to how it started. */
+function ResetDemo() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function reset() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/demo/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      setMsg(res.ok ? "Demo reset" : "Could not reset");
+      if (res.ok) router.refresh();
+    } catch {
+      setMsg("Could not reset");
+    }
+    setBusy(false);
+    setTimeout(() => setMsg(null), 2600);
+  }
+  return (
+    <div style={{ padding: "0 14px 10px" }}>
+      <button className="btn sm" type="button" onClick={reset} disabled={busy} data-testid="reset-demo" title="Forget the changes you made in this demo">
+        {busy ? "Resetting…" : "Reset demo"}
+      </button>
+      {msg && <span role="status" className="muted" style={{ marginLeft: 8, fontSize: 12 }}>{msg}</span>}
     </div>
   );
 }

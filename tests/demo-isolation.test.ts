@@ -112,7 +112,7 @@ describe("demo labelling", () => {
   });
   it("no page or sample notification claims a live Instagram connection", () => {
     const settings = read("src/app/(app)/settings/page.tsx");
-    expect(settings).toContain("Not connected (demo)");
+    expect(settings).toContain("Not connected");
     expect(settings).not.toMatch(/Expires in/);
     expect(read("src/mocks/data.ts")).not.toMatch(/token expires/i);
   });

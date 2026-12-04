@@ -139,18 +139,19 @@ describe("CRM suggestions", () => {
 });
 
 describe("orchestrator", () => {
-  it("summarises all five agents and updates as people act", async () => {
+  it("summarises the three delivered agents and updates as people act", async () => {
     visit("A");
     const before = await getOrchestratorBrief();
-    expect(before.agents.map((a) => a.key)).toEqual(["b2c", "b2b", "amazon", "content", "crm"]);
+    expect(before.agents.map((a) => a.key)).toEqual(["b2c", "b2b", "amazon", "content", "crm"]); // all five identities stay; only b2c, b2b and crm are active
+    expect(before.agents.filter((a) => a.parked).map((a) => a.key)).toEqual(["amazon", "content"]);
     expect(before.recommendations.length).toBeGreaterThan(0);
 
     await queueAgentAction("b2b", "r1");
-    await queueAgentAction("amazon", "am1");
+    await queueAgentAction("b2c", "e3");
     const after = await getOrchestratorBrief();
     expect(after.totals.pending).toBe(before.totals.pending + 2);
     expect(after.agents.find((a) => a.key === "b2b")!.pending).toBe(before.agents.find((a) => a.key === "b2b")!.pending + 1);
-    expect(after.feed[0].text).toMatch(/Amazon|Proposed/);
+    expect(after.feed[0].text).toMatch(/Proposed|Drafted|reply|lead/i);
     expect(new Set(after.feed.map((f) => f.agent).filter(Boolean)).size).toBeGreaterThan(1);
   });
 

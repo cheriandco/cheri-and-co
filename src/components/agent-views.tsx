@@ -13,7 +13,7 @@ export function OrchestratorCard({ brief }: { brief: OrchestratorBrief }) {
     <DashboardCard>
       <SectionHeader title="AI Business Orchestrator" extra={<SimBadge>SAMPLE data · recommends only</SimBadge>} />
       <p className="muted" style={{ fontSize: 12.5, marginTop: 0 }}>
-        One view across all five agents. {totals.pending} item{totals.pending === 1 ? "" : "s"} waiting for your approval, {totals.openTasks} open tasks, {totals.hotLeads} hot leads.
+        The Orchestrator is the coordination layer over the three active agents (B2C Sales, B2B Lead, CRM &amp; Sales Ops). Amazon Intelligence and Content &amp; Marketing are parked. {totals.pending} item{totals.pending === 1 ? "" : "s"} waiting for your approval, {totals.openTasks} open tasks, {totals.hotLeads} hot leads.
         Agents only draft and suggest. Nothing happens until you approve it, and in this demo nothing is sent anywhere.
       </p>
       <div className="grid even" style={{ marginTop: 16 }}>
@@ -26,7 +26,7 @@ export function OrchestratorCard({ brief }: { brief: OrchestratorBrief }) {
                   <div className="title">{a.name}</div>
                   <div className="sub">{a.headline}</div>
                 </div>
-                <div className="meta">{a.pending > 0 ? <span className="badge champagne">{a.pending} pending</span> : <span className="badge plain">Nothing pending</span>}</div>
+                <div className="meta">{a.parked ? <span className="badge plain">Parked</span> : a.pending > 0 ? <span className="badge champagne">{a.pending} pending</span> : <span className="badge plain">Nothing pending</span>}</div>
               </Link>
             ))}
           </div>
@@ -40,12 +40,14 @@ export function OrchestratorCard({ brief }: { brief: OrchestratorBrief }) {
                   <div className="body">
                     <div className="title">{r.title}</div>
                     <div className="sub">{AGENT_NAMES[r.agent]} · {r.reason}</div>
+                    {r.evidence && <div className="sub" data-testid="rec-evidence">Based on: {r.evidence}</div>}
                   </div>
                   <div className="meta"><StatusBadge status={r.priority} /></div>
                 </Link>
               ))}
             </div>
           ) : <EmptyState title="Nothing to recommend" hint="Everything is up to date." />}
+          <div className="sub" style={{ marginTop: 8 }} data-testid="rec-note">Recommendations are rule-based suggestions. Where one says &ldquo;Based on&rdquo;, that count is the measured fact behind it. Nothing is created or sent until a person acts.</div>
         </div>
       </div>
       <div style={{ marginTop: 18 }}>
@@ -66,6 +68,7 @@ export function SuggestionList({ items }: { items: Suggestion[] }) {
           <div className="body">
             <div className="title"><Link href={s.href}>{s.title}</Link></div>
             <div className="sub" style={{ whiteSpace: "normal" }}>{AGENT_NAMES[s.agent]} · {s.reason}</div>
+            {s.evidence && <div className="sub" style={{ whiteSpace: "normal" }} data-testid="rec-evidence">Based on: {s.evidence}</div>}
           </div>
           <div className="meta"><StatusBadge status={s.priority} /><SuggestionTaskButton sugKey={s.key} /></div>
         </div>

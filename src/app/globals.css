@@ -285,7 +285,7 @@ a.list-item:hover { background: rgba(243, 229, 224, 0.4); }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1280px) { .grid.kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 1100px) { .grid.two, .grid.even, .grid.three { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .grid.two, .grid.even, .grid.three { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; }
   .sidebar { position: fixed; z-index: 50; width: 276px; left: 0; transform: translateX(-100%); transition: transform 0.25s; }

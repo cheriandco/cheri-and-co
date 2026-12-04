@@ -7,6 +7,8 @@ import { Check, ChevronRight, Pencil, X } from "lucide-react";
 import { EmptyState, StatusBadge, Thumb, Avatar } from "./ui";
 import { AGENT_NAMES, STAGE_LABELS } from "@/lib/agents";
 import { STAGES } from "@/lib/validate";
+import { isOverdue } from "@/lib/overdue";
+import { isPendingTask } from "@/lib/task-rules";
 import { MAX_PREVIEW_LENGTH } from "@/lib/content-agent/render";
 import type { Approval, Deal, PipelineStage, Task } from "@/types";
 
@@ -90,6 +92,7 @@ export function ApprovalQueue({ initial, compact }: { initial: Approval[]; compa
                 <span className="badge info">AI-generated draft</span>
                 <span className={`badge ${a.meta.isSample ? "champagne" : "plain"}`}>{a.meta.isSample ? "SAMPLE data · not client-verified" : "Client record"}</span>
                 <span className="badge plain">Not published</span>
+                {a.meta.kind === "b2c_followup" && <span className="badge danger">Consent not recorded — verify permission before contacting.</span>}
               </div>
             )}
             <p className="preview" style={a.meta ? { whiteSpace: "pre-wrap" } : undefined}>{a.preview}</p>
@@ -138,14 +141,17 @@ export function ApprovalQueue({ initial, compact }: { initial: Approval[]; compa
 
 const ASSIGNEES = ["Anika", "Dev", "Meera"];
 
-export function TaskList({ initial }: { initial: Task[] }) {
+/** `live`: a real organisation's tasks. The demo's name picker is replaced by a picker of real members when `members` is given (what the signed-in person may assign to, decided
+ *  on the server: an owner or admin sees everyone, anyone else sees only themselves), and by plain text otherwise. */
+export function TaskList({ initial, live = false, members = [] }: { initial: Task[]; live?: boolean; members?: { id: string; name: string; isSelf: boolean }[] }) {
   const [tasks, setTasks] = useState(initial);
   const toast = useToast();
 
-  async function update(id: string, patch: Partial<Task>, msg: string) {
+  /** `shown` is what the screen changes to; `body` is what the server receives (they differ when the screen shows a name and the server needs an id). */
+  async function update(id: string, patch: Partial<Task>, msg: string, body: Record<string, unknown> = patch) {
     const prev = tasks;
     setTasks((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-    const ok = await send(`/api/tasks/${id}`, "PATCH", patch);
+    const ok = await send(`/api/tasks/${id}`, "PATCH", body);
     if (!ok) { setTasks(prev); toast.show("Couldn’t update the task."); } else toast.show(msg);
   }
 
@@ -160,18 +166,26 @@ export function TaskList({ initial }: { initial: Task[] }) {
               <tr key={t.id} style={t.status === "done" ? { opacity: 0.55 } : undefined}>
                 <td className="primary" style={t.status === "done" ? { textDecoration: "line-through" } : undefined}>{t.title}</td>
                 <td data-label="Source" className="muted">{t.source}</td>
-                <td data-label="Due">{t.due}</td>
+                <td data-label="Due">{t.due}{isPendingTask(t) && isOverdue(t.dueAt) && <> <span className="badge danger" data-testid="task-overdue">Overdue</span></>}</td>
                 <td data-label="Priority"><StatusBadge status={t.priority} /></td>
                 <td data-label="Assignee">
-                  <select aria-label={`Reassign “${t.title}”`} value={t.assignee} onChange={(e) => update(t.id, { assignee: e.target.value }, `Reassigned to ${e.target.value}`)} style={{ font: "inherit", border: 0, background: "transparent" }}>
-                    {ASSIGNEES.map((a) => <option key={a}>{a}</option>)}
-                  </select>
+                  {live && members.length > 0 ? (
+                    <select aria-label={`Assign “${t.title}”`} value={members.find((m) => m.name === t.assignee)?.id ?? ""} style={{ font: "inherit", border: 0, background: "transparent" }}
+                      onChange={(e) => { const m = members.find((x) => x.id === e.target.value); update(t.id, { assignee: m?.name ?? "Unassigned" }, m ? `Assigned to ${m.isSelf ? "you" : m.name}` : "Unassigned", { assigneeId: m ? m.id : null }); }}>
+                      <option value="">Unassigned</option>
+                      {members.map((m) => <option key={m.id} value={m.id}>{m.isSelf ? `${m.name} (you)` : m.name}</option>)}
+                    </select>
+                  ) : live ? t.assignee : (
+                    <select aria-label={`Reassign “${t.title}”`} value={t.assignee} onChange={(e) => update(t.id, { assignee: e.target.value }, `Reassigned to ${e.target.value}`)} style={{ font: "inherit", border: 0, background: "transparent" }}>
+                      {ASSIGNEES.map((a) => <option key={a}>{a}</option>)}
+                    </select>
+                  )}
                 </td>
                 <td data-label="Status"><StatusBadge status={t.status} /></td>
                 <td>
                   <div className="row wrap" style={{ gap: 6 }}>
                     <button className="btn sm" disabled={t.status === "done"} onClick={() => update(t.id, { status: "done" }, "Marked complete")}>Complete</button>
-                    <button className="btn sm" disabled={t.status !== "open"} onClick={() => update(t.id, { status: "postponed", due: "Postponed +1 day" }, "Postponed by a day")}>Postpone</button>
+                    <button className="btn sm" disabled={t.status !== "open"} onClick={() => update(t.id, { status: "postponed", due: "Postponed +1 day", dueAt: new Date((t.dueAt ? new Date(t.dueAt) : new Date()).getTime() + 86_400_000).toISOString() }, "Postponed by a day")}>Postpone</button>
                     <Link className="btn sm ghost" href={t.href}>Open <ChevronRight size={12} /></Link>
                   </div>
                 </td>
@@ -194,8 +208,13 @@ export function PipelineBoard({ initial }: { initial: Deal[] }) {
     const prev = deals;
     if (prev.find((d) => d.id === id)?.stage === stage) return;
     setDeals((ds) => ds.map((d) => (d.id === id ? { ...d, stage, updated: "just now" } : d)));
-    const ok = await send(`/api/pipeline/${id}`, "PATCH", { stage });
-    if (!ok) { setDeals(prev); toast.show("Couldn’t move the card."); } else toast.show(`Moved to ${STAGE_LABELS[stage]}`);
+    // The pipeline rules live on the server: when it refuses a move, say why (a 409 carries the reason) instead of a vague failure.
+    let refusal: string | null = null;
+    try {
+      const res = await fetch(`/api/pipeline/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stage }) });
+      if (!res.ok) refusal = res.status === 409 ? `Not allowed: ${((await res.json().catch(() => ({}))) as { error?: string }).error ?? "the pipeline rules refuse that move."}` : res.status === 403 ? "You do not have permission to move leads." : "Couldn’t move the card.";
+    } catch { refusal = "Couldn’t reach the server."; }
+    if (refusal) { setDeals(prev); toast.show(refusal); } else toast.show(`Moved to ${STAGE_LABELS[stage]}`);
   }
 
   return (
@@ -214,7 +233,7 @@ export function PipelineBoard({ initial }: { initial: Deal[] }) {
                   <span className="muted" style={{ fontSize: 12 }}>{d.location}</span>
                   <div className="row" style={{ justifyContent: "space-between", marginTop: 8, fontSize: 12 }}>
                     <span className="row" style={{ gap: 6 }}><Avatar name={d.owner} size="sm" /><span className="muted">{d.updated}</span></span>
-                    <span className="num">{d.score}</span>
+                    {d.scored === false ? <span className="muted">Not scored</span> : <span className="num">{d.score}</span>}
                   </div>
                   <label className="sr-only" htmlFor={`mv-${d.id}`}>Move {d.business} to stage</label>
                   <select id={`mv-${d.id}`} className="sr-only" value={d.stage} onChange={(e) => move(d.id, e.target.value as PipelineStage)}>

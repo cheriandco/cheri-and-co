@@ -1,6 +1,9 @@
 /** Typed domain models. Names mirror the conceptual entities in the brief so
  *  they can later map 1:1 onto Supabase tables. */
 
+import type { B2cEnquirySummary } from "@/lib/b2c-summary";
+import type { LiveKpi } from "@/lib/live-overview";
+
 export type AgentKey = "b2c" | "b2b" | "amazon" | "content" | "crm";
 
 export type AgentStatus = "active" | "idle" | "attention";
@@ -21,6 +24,8 @@ export interface Kpi {
   label: string;
   value: number;
   change: number; // percent vs previous period
+  /** The previous-period value behind `change` (sample KPIs only). The range selector scales it together with `value`. */
+  prior?: number;
   comparison: string;
   spark: number[];
   href: string;
@@ -57,6 +62,8 @@ export interface Deal {
   score: number;
   owner: string;
   updated: string;
+  /** Live organisations only: false when no score has been saved yet (older leads), so the screen can say "Not scored" instead of showing 0. */
+  scored?: boolean;
 }
 
 export type EnquiryStatus = "new" | "ai_replied" | "needs_human" | "resolved";
@@ -86,6 +93,18 @@ export interface Conversation extends Enquiry {
 
 export type Temperature = "HOT" | "WARM" | "COLD";
 
+/** How a live lead's score was worked out from its saved details (see src/lib/b2b-scoring.ts). Absent for the sample demo. */
+export interface RetailerScoring {
+  /** False until a score has been saved on the lead (older leads stay unscored until their details are next saved). */
+  scored: boolean;
+  /** The score the saved details give now, with the points behind it. */
+  computedScore: number;
+  computedTemperature: Temperature;
+  earned: number;
+  maximum: number;
+  factors: { label: string; ok: boolean; points: number; earned: number; measurable: boolean; note: string }[];
+}
+
 export interface Retailer {
   id: string;
   business: string;
@@ -103,6 +122,10 @@ export interface Retailer {
   mapsUrl: string;
   qualification: string;
   stage: PipelineStage;
+  scoring?: RetailerScoring;
+  /** Live organisations only: the lead behind this retailer (its latest), and when it last had activity (ISO). Absent in the sample demo. */
+  leadId?: string;
+  lastActivityAt?: string;
 }
 
 export interface Customer {
@@ -124,10 +147,16 @@ export interface Product {
   name: string;
   sku: string;
   category: string;
-  price: number;
-  stock: number;
+  /** null when the price has not been entered (the database allows it). */
+  price: number | null;
+  /** null when the stock level has not been entered. */
+  stock: number | null;
   channels: string[];
-  status: "active" | "draft" | "low_stock";
+  status: "active" | "draft" | "low_stock" | "archived";
+  /** Optional free text (live catalogue only; the sample catalogue has none). */
+  description?: string | null;
+  /** Optional https link to a picture (live catalogue only). A link, not an uploaded file. */
+  imageUrl?: string | null;
 }
 
 export type ContentStatus =
@@ -156,16 +185,23 @@ export type ApprovalStatus = "pending" | "approved" | "rejected" | "executed";
 
 /** Set on approvals created by the Content & Marketing Agent so the claim guard can re-check them on approval. */
 export interface ContentApprovalMeta {
-  kind: "content_draft";
+  kind: "content_draft" | "b2b_followup" | "b2c_followup" | "b2c_reply" | "amazon_insight";
   subject: string;
   isSample: boolean;
   allowedClaims: string[];
+  /** Set on agent suggestions (kind "b2b_followup"): which agent drafted it and the record it is about. */
+  agent?: string;
+  ref?: string;
+  /** Set on content drafts whose text parts were written by an AI model (a person still approves them). */
+  aiAssisted?: boolean;
+  aiModel?: string;
+  aiPromptVersion?: string;
 }
 
 export interface Approval {
   id: string;
   title: string;
-  type: "Instagram reply" | "B2B outreach" | "Content" | "Amazon listing" | "Pricing change";
+  type: "Instagram reply" | "B2C Reply" | "B2C Follow-up" | "B2B outreach" | "Content" | "Amazon listing" | "Pricing change" | "Amazon insight";
   generatedBy: AgentKey;
   created: string;
   status: ApprovalStatus;
@@ -243,6 +279,8 @@ export interface Task {
   assignee: string;
   status: "open" | "done" | "postponed";
   href: string;
+  /** The due date as stored (ISO). Live tasks only; `due` is the label for people. The overdue badge reads this, never the label. */
+  dueAt?: string | null;
 }
 
 export interface Activity {
@@ -286,9 +324,12 @@ export interface User {
 export interface ReportSection {
   id: string;
   label: string;
-  metrics: { label: string; value: string; change: number }[];
+  /** `change` is null when there is nothing to compare with (for example no sales in the previous period). */
+  metrics: { label: string; value: string; change: number | null }[];
   series: { label: string; value: number }[];
   seriesTitle: string;
+  /** How the figures are defined, shown under the cards. Only set for live data. */
+  note?: string;
 }
 
 export interface DashboardSummary {
@@ -301,5 +342,26 @@ export interface DashboardSummary {
   content: ContentItem[];
   approvals: Approval[];
   amazon: AmazonRow[];
+  /** Live organisations only: counts of the customer enquiries stored for B2C. Absent for the demo, which uses `enquiries` (sample conversations). */
+  b2cLive?: B2cEnquirySummary | null;
+  /** Live organisations only: the KPI row, each figure a count of the organisation's own records (null = could not be read). Absent for the demo, which uses `kpis`. */
+  liveKpis?: LiveKpi[];
   tasks: Task[];
+}
+
+export const ORDER_CHANNELS = ["instagram", "amazon", "flipkart", "b2b", "other"] as const;
+export type OrderChannel = (typeof ORDER_CHANNELS)[number];
+export const ORDER_STATUSES = ["new", "paid", "shipped", "delivered", "cancelled", "returned"] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+/** One row of the `orders` table. `lineItems` is free-form JSON: the schema defines no shape for it. */
+export interface Order {
+  id: string;
+  customerId: string | null;
+  retailerId: string | null;
+  channel: OrderChannel;
+  status: OrderStatus;
+  total: number;
+  lineItems: Record<string, unknown>[];
+  orderedAt: string;
 }

@@ -1,3 +1,4 @@
+import { ParkedAgent } from "@/components/not-connected";
 import type { Metadata } from "next";
 import { getActionLinks, getAmazon } from "@/services";
 import { pricePosition } from "@/lib/agent-logic";
@@ -5,11 +6,14 @@ import { QueueButton } from "@/components/agent-actions";
 import { PageHeader, Tabs, DashboardCard, DataTable, SectionHeader, Money, Score, SimBadge, StatusBadge } from "@/components/ui";
 import { AmazonInsightTable } from "@/components/domain";
 
+const PARKED = true;
 export const metadata: Metadata = { title: "Amazon Intelligence" };
 
 const TABS = ["overview", "products", "competitors", "reviews", "pricing", "opportunities", "listings", "recommendations"].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
 
 export default async function AmazonPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+  // Parked agent: the demo sample below is kept for the future build but is never shown as part of this handover.
+  if (PARKED) return <ParkedAgent title="Amazon Intelligence" role="Read marketplace demand, competition and pricing signals and turn them into recommendations a person reviews." />;
   const { tab = "overview" } = await searchParams;
   const [a, links] = await Promise.all([getAmazon(), getActionLinks()]);
   const top = [...a.rows].sort((x, y) => y.opportunity - x.opportunity);

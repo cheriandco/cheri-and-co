@@ -1,3 +1,4 @@
+import { ParkedAgent } from "@/components/not-connected";
 import type { Metadata } from "next";
 import { ChevronRight } from "lucide-react";
 import { getApprovals, getBrandRules, getContent, getContentSamples, getProducts, getSocialPosts } from "@/services";
@@ -18,7 +19,11 @@ const TABS = [
 
 const WORKFLOW = ["Product Library", "Brand Brain", "Content Strategy", "Content Calendar", "Claude Creative Brain (planned)", "Creative Generation", "Canva Design (brief only)", "Human Approval", "Manual Publish (not automated)", "Performance"];
 
+const PARKED = true;
+
 export default async function ContentPage({ searchParams }: { searchParams: Promise<{ tab?: string; edit?: string }> }) {
+  // Parked agent: the demo sample below is kept for the future build but is never shown as part of this handover.
+  if (PARKED) return <ParkedAgent title="Content & Marketing" role="Plan and draft on-brand content for human approval. Nothing is ever published automatically." />;
   const { tab = "overview", edit } = await searchParams;
   const [content, rules, products, approvals, samples, social] = await Promise.all([getContent(), getBrandRules(), getProducts(), getApprovals(), getContentSamples(), getSocialPosts()]);
   const today = new Date();
@@ -85,7 +90,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
           <DataTable rows={products} columns={[
             { header: "Product", primary: true, cell: (p) => <>{p.name}<small>{p.sku}</small></> },
             { header: "Category", cell: (p) => p.category },
-            { header: "Price", cell: (p) => <Money value={p.price} /> },
+            { header: "Price", cell: (p) => p.price === null ? "—" : <Money value={p.price} /> },
             { header: "Status", cell: (p) => <StatusBadge status={p.status} /> },
           ]} />
         </DashboardCard>
