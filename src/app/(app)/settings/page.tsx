@@ -6,18 +6,23 @@ import { PageHeader, DashboardCard, SectionHeader, StatusBadge } from "@/compone
 
 export const metadata: Metadata = { title: "Settings" };
 
-/** Honest status: the database holds accounts and the schema only; every agent still reads sample data. */
+/** Honest status. A real (non-demo) organisation reads and writes its own tasks, approvals, customers, retailers, leads, enquiries and products in the database;
+ *  sample data is shown only to demo organisations. Nothing here contacts a customer. */
 function supabaseStatus(): string {
-  if (authRequired()) return "Sign-in and organisation access active. Agent data is still SAMPLE data, not read from the database yet";
+  if (authRequired()) return "Sign-in and organisation access active. A real organisation's customers, retailers, leads, tasks, approvals, B2C enquiries and products come from the database. Sample data is shown only to demo organisations.";
   if (isSupabaseConfigured()) return "Configured, but sign-in is off (demo mode). Agent data is SAMPLE data";
-  return "Not connected — mock data active";
+  return "Not connected: sample data is active";
 }
 
 const integrations = (): string[][] => [
-  ["Instagram", "Not connected (demo)", ""], ["Supabase (accounts and database)", supabaseStatus(), ""],
-  ["Amazon Seller data", "Not connected", ""], ["Anthropic Claude (API)", "Not connected — drafts use templates. Needs an Anthropic Console API key; a Claude Team plan alone is not API access", ""],
-  ["Canva", "Not connected — design briefs only", ""],
+  ["Supabase (accounts and database)", supabaseStatus(), ""],
+  ["WhatsApp", "Manual only: a button opens WhatsApp with a drafted message and a person presses send. Nothing is sent by this app.", ""],
+  ["Instagram", "Not connected. Only a simulator for testing replies exists; no message is ever sent to Instagram.", ""],
+  ["Tally Prime", "Not connected. Tally remains the record for inventory, orders and accounting.", ""],
 ];
+
+/** The agents in the delivered scope. Amazon Intelligence and Content & Marketing are parked and are not listed. */
+const DELIVERED_AGENTS = new Set(["b2c", "b2b", "crm"]);
 
 export default async function SettingsPage() {
   const [user, agents] = await Promise.all([getCurrentUser(), getAgents()]);
@@ -36,8 +41,8 @@ export default async function SettingsPage() {
         </DashboardCard>
         <DashboardCard>
           <SectionHeader title="AI agents" />
-          <p className="muted" style={{ marginBottom: 10 }}>Five agents report to the AI Business Orchestrator, a coordination layer. Agent statuses shown here are simulated sample data; no live agent is running.</p>
-          <div className="list">{agents.map((a) => <div className="list-item" key={a.key}><div className="body"><div className="title">{a.name}</div></div><StatusBadge status={a.status} /></div>)}</div>
+          <p className="muted" style={{ marginBottom: 10 }}>Three agents report to the Business Orchestrator, a coordination layer. They prepare drafts and recommendations; a person approves anything sensitive and sends every message. No agent runs as a background service.</p>
+          <div className="list">{agents.filter((a) => DELIVERED_AGENTS.has(a.key)).map((a) => <div className="list-item" key={a.key}><div className="body"><div className="title">{a.name}</div></div><StatusBadge status={a.status} /></div>)}</div>
         </DashboardCard>
       </div>
     </div>

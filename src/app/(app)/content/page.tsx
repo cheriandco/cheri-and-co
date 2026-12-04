@@ -88,7 +88,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
           <DataTable rows={products} columns={[
             { header: "Product", primary: true, cell: (p) => <>{p.name}<small>{p.sku}</small></> },
             { header: "Category", cell: (p) => p.category },
-            { header: "Price", cell: (p) => <Money value={p.price} /> },
+            { header: "Price", cell: (p) => p.price === null ? "—" : <Money value={p.price} /> },
             { header: "Status", cell: (p) => <StatusBadge status={p.status} /> },
           ]} />
         </DashboardCard>

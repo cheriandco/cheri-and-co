@@ -1,20 +1,24 @@
-import { isLiveOrg } from "@/lib/auth/access";
-import { NotConnected } from "@/components/not-connected";
 import type { Metadata } from "next";
+import { isLiveOrg } from "@/lib/auth/access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getActivities, getConversations, getCustomer, getTasks } from "@/services";
+import { can } from "@/lib/auth/roles";
+import { getAuthUser } from "@/lib/auth/session";
+import { getCustomerActivity, getConversations, getCustomer, getCustomerHandoffs, getTasks } from "@/services";
 import { PageHeader, DashboardCard, SectionHeader, Avatar, StatusBadge, EmptyState } from "@/components/ui";
 import { ActivityTimeline } from "@/components/domain";
+import { RecordForm } from "@/components/record-form";
+import { CUSTOMER_FIELDS } from "@/lib/forms";
 
 export const metadata: Metadata = { title: "Customer" };
 
 export default async function CustomerPage({ params }: { params: Promise<{ id: string }> }) {
-  if (await isLiveOrg()) return <NotConnected title="Customer" />;
   const { id } = await params;
+  const live = await isLiveOrg();
+  const canEdit = live && can((await getAuthUser())?.role, "pipeline:write");
   const customer = await getCustomer(id);
   if (!customer) notFound();
-  const [convos, tasks, activities] = await Promise.all([getConversations(), getTasks(), getActivities()]);
+  const [convos, tasks, activities, handoffs] = await Promise.all([getConversations(), getTasks(), getCustomerActivity(id), getCustomerHandoffs(id)]);
   const mine = convos.filter((c) => c.customerId === id);
   const myTasks = tasks.filter((t) => t.href === `/customers/${id}`);
 
@@ -32,11 +36,26 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
               <dt>Interests</dt><dd>{customer.interests.map((i) => <span className="tag" key={i}>{i}</span>)}</dd>
             </dl>
           </DashboardCard>
+          {handoffs.length > 0 && (
+            <DashboardCard>
+              <SectionHeader title="From B2B leads" />
+              {handoffs.map((h) => <div key={h.handoffId} className="list-item"><div className="body"><div className="title"><Link className="link" href={`/retailers/${h.retailerId}`}>{h.business}</Link></div><div className="sub">Won lead handed off {new Date(h.at).toLocaleDateString("en-IN", { dateStyle: "medium" })}</div></div><StatusBadge status={h.status} /></div>)}
+            </DashboardCard>
+          )}
+          {canEdit && (
+            <DashboardCard>
+              <SectionHeader title="Edit customer" />
+              <RecordForm id={`edit-${customer.id}`} fields={CUSTOMER_FIELDS} endpoint={`/api/customers/${customer.id}`} method="PATCH" submitLabel="Save changes" savedText="Customer saved."
+                initial={{ name: customer.name, email: customer.email, phone: customer.phone, instagram: customer.instagram, city: customer.city, interests: customer.interests.join(", ") }}
+                invalidHint="Check the fields: a name is required, and email, phone and interests must be in a valid format." />
+            </DashboardCard>
+          )}
           <DashboardCard>
             <SectionHeader title="History" />
             <div className="grid three" style={{ marginBottom: 18 }}>
-              <div><div className="muted">Amazon clicks</div><div className="serif" style={{ fontSize: 30 }}>{customer.amazonClicks}</div></div>
-              <div><div className="muted">Flipkart clicks</div><div className="serif" style={{ fontSize: 30 }}>{customer.flipkartClicks}</div></div>
+              {/* click counts have no database column, so a live organisation sees purchases only */}
+              {!live && <div><div className="muted">Amazon clicks</div><div className="serif" style={{ fontSize: 30 }}>{customer.amazonClicks}</div></div>}
+              {!live && <div><div className="muted">Flipkart clicks</div><div className="serif" style={{ fontSize: 30 }}>{customer.flipkartClicks}</div></div>}
               <div><div className="muted">Purchases</div><div className="serif" style={{ fontSize: 30 }}>{customer.purchases}</div></div>
             </div>
             <h3 className="eyebrow">Conversations</h3>

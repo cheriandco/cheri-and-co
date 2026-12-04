@@ -12,10 +12,28 @@ export class AuthError extends Error {
   }
 }
 
-/** Turns an error thrown by the data layer into the right HTTP response: 401/403 when the session or Row Level Security refused.
+/** A write that clashes with an existing record (for example a duplicate SKU). Becomes a 409. */
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
+
+/** A feature that is switched off because it is not configured (for example the demo's cookie secret in production). Becomes a 503. */
+export class ServiceUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ServiceUnavailableError";
+  }
+}
+
+/** Turns an error thrown by the data layer into the right HTTP response (403 when Row Level Security refused, 409 on a clash).
  *  Anything else is rethrown so it is not hidden. */
 export function errorResponse(e: unknown): NextResponse {
-  if (e instanceof AuthError) return NextResponse.json({ error: e.message }, { status: e.status, headers: NO_STORE });
+  if (e instanceof AuthError) return NextResponse.json({ error: e.message }, { status: e.status, headers: { "Cache-Control": "no-store" } });
+  if (e instanceof ServiceUnavailableError) return NextResponse.json({ error: e.message }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  if (e instanceof ConflictError) return NextResponse.json({ error: e.message }, { status: 409, headers: { "Cache-Control": "no-store" } });
   throw e;
 }
 
@@ -62,6 +80,15 @@ export async function deny(permission: Permission, req?: Request): Promise<NextR
   }
   const problem = authRequired() && req ? csrfProblem(req) : null;
   return problem ? NextResponse.json({ error: problem }, { status: 403, headers: NO_STORE }) : null;
+}
+
+/** For a handler that writes more than one kind of record: the caller needs every one of the permissions. Returns the first refusal, or null. */
+export async function denyAll(permissions: readonly Permission[], req?: Request): Promise<NextResponse | null> {
+  for (const p of permissions) {
+    const denied = await deny(p, req);
+    if (denied) return denied;
+  }
+  return null;
 }
 
 /** Audit actor: the server-verified identity, never a value from the request. */

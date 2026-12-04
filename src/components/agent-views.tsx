@@ -40,12 +40,14 @@ export function OrchestratorCard({ brief }: { brief: OrchestratorBrief }) {
                   <div className="body">
                     <div className="title">{r.title}</div>
                     <div className="sub">{AGENT_NAMES[r.agent]} · {r.reason}</div>
+                    {r.evidence && <div className="sub" data-testid="rec-evidence">Based on: {r.evidence}</div>}
                   </div>
                   <div className="meta"><StatusBadge status={r.priority} /></div>
                 </Link>
               ))}
             </div>
           ) : <EmptyState title="Nothing to recommend" hint="Everything is up to date." />}
+          <div className="sub" style={{ marginTop: 8 }} data-testid="rec-note">Recommendations are rule-based suggestions. Where one says &ldquo;Based on&rdquo;, that count is the measured fact behind it. Nothing is created or sent until a person acts.</div>
         </div>
       </div>
       <div style={{ marginTop: 18 }}>
@@ -66,6 +68,7 @@ export function SuggestionList({ items }: { items: Suggestion[] }) {
           <div className="body">
             <div className="title"><Link href={s.href}>{s.title}</Link></div>
             <div className="sub" style={{ whiteSpace: "normal" }}>{AGENT_NAMES[s.agent]} · {s.reason}</div>
+            {s.evidence && <div className="sub" style={{ whiteSpace: "normal" }} data-testid="rec-evidence">Based on: {s.evidence}</div>}
           </div>
           <div className="meta"><StatusBadge status={s.priority} /><SuggestionTaskButton sugKey={s.key} /></div>
         </div>

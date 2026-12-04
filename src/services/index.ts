@@ -3,18 +3,38 @@
 import * as m from "@/mocks/data";
 import { authRequired } from "@/lib/auth/mode";
 import { ROLE_LABEL } from "@/lib/auth/roles";
-import { isLiveOrg } from "@/lib/auth/access";
+import { ConflictError, ServiceUnavailableError, isLiveOrg } from "@/lib/auth/access";
 import { getAuthUser } from "@/lib/auth/session";
 import { CONTENT_SAMPLE_NOTE, contentPacks, contentProducts } from "@/mocks/content-samples";
 import { findProhibitedClaims } from "@/lib/content-agent/claims";
 import { runContentAgent, type ContentRunInput } from "@/lib/content-agent";
 import { DISCOVERY_NOTE, discoveryCandidates, type DiscoveryCandidate } from "@/mocks/agent-samples";
-import { amazonActionFor, buildSuggestions, followUpEmail, scoreCandidate, suggestedReplyFor, temperatureFor, type Suggestion } from "@/lib/agent-logic";
-import { AGENT_NAMES } from "@/lib/agents";
+import { amazonActionFor, buildSuggestions, scoreCandidate, temperatureFor, type Suggestion } from "@/lib/agent-logic";
+import { AGENT_NAMES, STAGE_LABELS } from "@/lib/agents";
 import { renderDraft } from "@/lib/content-agent/render";
-import { liveCreateTask, liveDecideApproval, liveUpdateTask } from "./live";
-import { readStore, writableStore, type Store } from "./store";
-import type {
+import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
+import {
+  liveCreateCustomer, liveCreateProduct, liveCreateRetailer, liveImportLog, liveQueueB2bFollowUp, liveQueueB2cFollowUp, liveB2cOpportunities, liveActionLinks, liveUpdateCustomer, liveUpdateRetailer, liveCreateTask, liveCustomer, liveCustomers, liveDecideApproval,
+  liveCreateOrder, liveMoveDeal, liveSalesReport, liveOrder, liveOrders, liveProduct, liveProducts, liveUpdateOrderStatus, liveUpdateProduct, liveDeleteProduct, liveUpdateTask, liveAssignableMembers, liveSetLeadOwner, liveRecordHistory,
+} from "./live";
+import type { WriteOptions } from "./live";
+import type { OrgMember } from "./assignment";
+import { createStageFollowUp, leadStageOf } from "./b2b-followups";
+import { leadSource, pendingFollowUps } from "./b2b-lead-view";
+import type { ActivityInput } from "@/lib/b2b-activities";
+import { liveHandoffsForCustomer, liveHandoffSummary } from "./b2b-handoff";
+import { liveLeadActivities, liveRecordActivity, recentActivityCount, type TimelineEntry } from "./b2b-activities";
+import { commitDemoOp, readStore, writableStore, type CommitResult, type Store } from "./store";
+import { newOpId, type DemoOp } from "@/lib/demo-ops";
+import { getB2cEnquirySummary } from "./b2c-summary";
+import { getOverdueTaskCount } from "./task-signals";
+import { b2cRecommendations, duplicateLeadRecommendations, escalationRecommendations, mergeRecommendations, missingInformationRecommendations, operationalRecommendations } from "@/lib/orchestrator-recs";
+import { b2cReportSection, liveKpis, operationsReportSection, type OverviewInput } from "@/lib/live-overview";
+import { isHotLead, isPendingTask } from "@/lib/task-rules";
+import { isOverdue } from "@/lib/overdue";
+import { rangeKpis } from "@/lib/dashboard-range";
+import { b2cEnquiryHeadline, type B2cEnquirySummary } from "@/lib/b2c-summary";
+import type { Product, Order, OrderStatus,
   Activity, AgentKey, Approval, AuditEntry, Conversation, Customer, DashboardSummary, Deal, PipelineStage,
   ReportSection, Retailer, Task,
 } from "@/types";
@@ -24,30 +44,40 @@ import { addDays, isoDate, renderPostForApproval, sampleMetricsFor, toView } fro
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
+const nowIso = () => new Date().toISOString();
+/** A demo action that could not be stored: the signed demo cookie is full. Everything else a demo action can refuse is a normal result. */
+function demoStateProblem(r: Extract<CommitResult, { ok: false }>): never {
+  if (r.reason === "demo_unavailable") throw new ServiceUnavailableError("Demo changes are unavailable because the demo is not configured on this server.");
+  if (r.reason === "demo_full") throw new ConflictError("This demo session has reached its limit. Use Reset demo to start again.");
+  throw new ConflictError("That change could not be saved in the demo (it contains characters the demo cannot store).");
+}
+
 /** Sample records belong to the demo only. A live organisation gets `empty` instead, so sample and real data never mix. */
 async function sampleOr<T>(empty: T, real: () => T | Promise<T>): Promise<T> {
   return (await isLiveOrg()) ? empty : real();
 }
 
-const RANGE_FACTOR: Record<string, number> = { today: 0.14, "7d": 1, "30d": 4.1, "90d": 11.5, custom: 1 };
-const SCALED = new Set(["b2c", "b2b", "opp", "content"]);
+/** The counts the live KPI row and the live reports share. Every read is read-only and failure-tolerant: a figure that cannot be read is null, never 0. */
+async function liveOverviewInput(store: Store): Promise<OverviewInput> {
+  const [enquiries, handoff, customers] = await Promise.all([getB2cEnquirySummary(), liveHandoffSummary(), liveCustomers().then((c) => c.length, () => null)]);
+  return { tasks: store.tasks, approvals: store.approvals, retailers: store.retailers, enquiries, awaitingHandoff: handoff?.awaiting ?? null, customers };
+}
 
 export async function getDashboardSummary(range = "7d"): Promise<DashboardSummary> {
   await tick();
   const store = await readStore();
   if (await isLiveOrg()) {
+    const overview = await liveOverviewInput(store);
     return {
-      kpis: [], funnel: [], trend: { "7d": [], "30d": [], "90d": [] }, agents: [], enquiries: [], retailers: [], content: [], amazon: [],
+      kpis: [], funnel: liveFunnel(store.deals), trend: { "7d": [], "30d": [], "90d": [] }, agents: [], enquiries: [], retailers: store.retailers.slice(0, 5), content: [], amazon: [],
+      b2cLive: overview.enquiries, // read-only; never throws, same
+      liveKpis: liveKpis(overview),
       approvals: store.approvals.filter((a) => a.status === "pending").slice(0, 3),
-      tasks: store.tasks.filter((t) => t.status === "open").slice(0, 4),
+      tasks: store.tasks.filter(isPendingTask).slice(0, 4),
     };
   }
-  const f = RANGE_FACTOR[range] ?? 1;
   return {
-    kpis: m.kpis.map((k) =>
-      k.id === "appr" ? { ...k, value: store.approvals.filter((a) => a.status === "pending").length }
-      : SCALED.has(k.id) ? { ...k, value: Math.max(1, Math.round(k.value * f)) }
-      : k),
+    kpis: rangeKpis(m.kpis.map((k) => k.id === "appr" ? { ...k, value: store.approvals.filter((a) => a.status === "pending").length } : k), range),
     funnel: m.funnel,
     trend: m.trend,
     agents: m.agents,
@@ -68,14 +98,20 @@ export async function getCurrentUser() {
 export async function getAgents() { await tick(); return sampleOr([], () => m.agents); }
 export async function getEnquiries() { await tick(); return sampleOr([], () => m.enquiries); }
 export async function getConversations(): Promise<Conversation[]> { await tick(); return sampleOr([], () => m.conversations); }
-export async function getCustomers(): Promise<Customer[]> { await tick(); return sampleOr([], () => m.customers); }
-export async function getCustomer(id: string) { await tick(); return sampleOr(null, () => m.customers.find((c) => c.id === id) ?? null); }
+export async function getCustomers(): Promise<Customer[]> { await tick(); return (await isLiveOrg()) ? liveCustomers() : m.customers; }
+export async function getCustomer(id: string) { await tick(); return (await isLiveOrg()) ? liveCustomer(id) : (m.customers.find((c) => c.id === id) ?? null); }
 export async function getRetailers(): Promise<Retailer[]> { await tick(); return (await readStore()).retailers; }
 export async function getRetailer(id: string) { await tick(); return (await readStore()).retailers.find((r) => r.id === id) ?? null; }
-export async function getProducts() { await tick(); return sampleOr([], () => m.products); }
+export async function getProducts(): Promise<Product[]> { await tick(); return (await isLiveOrg()) ? liveProducts() : m.products; }
+export async function getProduct(id: string): Promise<Product | null> { await tick(); return (await isLiveOrg()) ? liveProduct(id) : (m.products.find((p) => p.id === id) ?? null); }
 export async function getContent() { await tick(); return sampleOr([], () => m.contentItems); }
 export async function getBrandRules() { await tick(); return sampleOr([], () => m.brandRules); }
 export async function getNotifications() { await tick(); return sampleOr([], () => m.notifications); }
+/** One customer's own history (live organisations). The demo's sample feed is not tied to a customer, so the demo returns all of it, as before. */
+export async function getCustomerActivity(id: string): Promise<Activity[]> {
+  return (await isLiveOrg()) ? liveRecordHistory("customer", id) : (await readStore()).activity;
+}
+
 export async function getActivities(): Promise<Activity[]> { await tick(); return (await readStore()).activity; }
 
 /** Records what an agent or a person did, newest first, so every agent shows up in one shared history. */
@@ -90,21 +126,30 @@ export async function getAmazon() {
 }
 
 export async function getTasks(): Promise<Task[]> { await tick(); return (await readStore()).tasks; }
-export async function createTask(input: Pick<Task, "title" | "due" | "priority" | "assignee">, from?: Pick<Task, "source" | "href">): Promise<Task> {
-  if (await isLiveOrg()) return liveCreateTask(input, from);
-  const t: Task = { id: `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`, source: "Manual", status: "open", href: "/tasks", ...input, ...from };
-  const s = await writableStore();
-  s.tasks.unshift(t);
-  logActivity(s, { actor: "Anika", text: `Created task: ${t.title}`, agent: "crm" });
-  return t;
+export async function createTask(input: Pick<Task, "title" | "due" | "priority" | "assignee">, from?: Pick<Task, "source" | "href">, opts?: WriteOptions): Promise<Task> {
+  if (await isLiveOrg()) return liveCreateTask(input, from, opts);
+  const op: DemoOp = {
+    k: "tc", n: newOpId(), at: nowIso(), ti: input.title.slice(0, 200), du: (input.due || "Unscheduled").slice(0, 60), pr: input.priority,
+    as: (input.assignee || "Anika").slice(0, 60), so: (from?.source ?? "Manual").slice(0, 60), hr: from?.href ?? "/tasks",
+  };
+  const r = await commitDemoOp(op); // recorded in the visitor's signed cookie; the same pending task is never created twice
+  if (!r.ok) return demoStateProblem(r);
+  return r.task!;
 }
-export async function updateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">>): Promise<Task | null> {
+export async function updateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">> & { assigneeId?: string | null }): Promise<Task | null> {
   if (await isLiveOrg()) return liveUpdateTask(id, patch);
-  const t = (await writableStore()).tasks.find((x) => x.id === id);
-  if (!t) return null;
-  Object.assign(t, patch);
-  return t;
+  if (patch.status === undefined && patch.due === undefined && patch.assignee === undefined) return (await readStore()).tasks.find((x) => x.id === id) ?? null;
+  const op: DemoOp = { k: "tu", n: newOpId(), at: nowIso(), id, ...(patch.status !== undefined ? { st: patch.status } : {}), ...(patch.due !== undefined ? { du: patch.due } : {}), ...(patch.assignee !== undefined ? { as: patch.assignee } : {}) };
+  const r = await commitDemoOp(op);
+  if (!r.ok) return r.reason === "not_found" ? null : demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  return r.task ?? null;
 }
+
+/** Sets or clears a lead's owner (live organisations only). null when the lead is not found or in demo mode. */
+export async function setLeadOwner(leadId: string, ownerId: string | null): Promise<{ id: string; owner: string } | null> { return (await isLiveOrg()) ? liveSetLeadOwner(leadId, ownerId) : null; }
+
+/** The people the signed-in user may assign work to. Empty in the demo, which has its own name picker. */
+export async function getAssignableMembers(): Promise<OrgMember[]> { return (await isLiveOrg()) ? liveAssignableMembers() : []; }
 
 export async function getApprovals(): Promise<Approval[]> { await tick(); return (await readStore()).approvals; }
 export async function getAuditLog(): Promise<AuditEntry[]> { return (await readStore()).audit; }
@@ -122,20 +167,17 @@ export async function decideApproval(
   edits?: { title?: string; preview?: string },
 ): Promise<DecisionResult> {
   if (await isLiveOrg()) return liveDecideApproval(id, action, note, edits); // actor = the signed-in user, set by the database
-  const store = await writableStore();
-  const a = store.approvals.find((x) => x.id === id);
-  if (!a) return { ok: false, reason: "not_found" };
-  if (a.status !== "pending") return { ok: false, reason: "not_pending" };
-  if (action === "approve" && a.meta?.kind === "content_draft") {
-    const violations = findProhibitedClaims(a.preview, a.meta.allowedClaims);
-    if (violations.length) return { ok: false, reason: "prohibited_claims", detail: violations.map((v) => `${v.label}: "${v.match}"`) };
-  }
-  if (action === "approve") a.status = "approved";
-  if (action === "reject") a.status = "rejected";
-  if (action === "edit") Object.assign(a, edits);
-  store.audit.push({ id: `au${Date.now()}`, approvalId: id, action, actor, at: new Date().toISOString(), note });
-  logActivity(store, { actor, text: `${action === "approve" ? "Approved (demo)" : action === "reject" ? "Rejected (demo)" : "Edited"}: ${a.title}`, agent: a.generatedBy });
-  return { ok: true, approval: a };
+  const op: DemoOp = {
+    k: "ad", n: newOpId(), at: nowIso(), id, ac: action, // the decision is attributed to the sample founder: the signed-in user's identity never goes into the demo cookie
+    ...(note ? { nt: note.slice(0, 500) } : {}),
+    ...(action === "edit" && edits?.title ? { ti: edits.title } : {}),
+    ...(action === "edit" && edits?.preview ? { pv: edits.preview } : {}),
+  };
+  const r = await commitDemoOp(op); // a repeated decision is a success that changes nothing; a conflicting one is "not_pending"
+  if (r.ok) return { ok: true, approval: r.approval! };
+  if (r.reason === "not_found" || r.reason === "not_pending") return { ok: false, reason: r.reason };
+  if (r.reason === "prohibited_claims") return { ok: false, reason: "prohibited_claims", detail: r.detail };
+  return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
 }
 
 export async function getContentSamples() {
@@ -250,20 +292,47 @@ export async function simulatePublishSocialPost(id: string): Promise<SocialResul
 }
 
 export async function getDeals(): Promise<Deal[]> { await tick(); return (await readStore()).deals; }
-export async function moveDeal(id: string, stage: PipelineStage): Promise<Deal | null> {
-  const d = (await writableStore()).deals.find((x) => x.id === id);
-  if (!d) return null;
-  d.stage = stage;
-  d.updated = "just now";
-  logActivity(await writableStore(), { actor: "Anika", text: `Moved ${d.business} to ${stage}`, agent: "crm", ref: d.retailerId });
-  const r = (await writableStore()).retailers.find((x) => x.id === d.retailerId);
-  if (r) { r.stage = stage; r.lastActivity = "just now"; }
-  return d;
+/** Moves a deal to a stage. In a live organisation the database enforces the transition matrix (see the B2B lead integrity migration) and `lostReason` is stored with a move to "lost". */
+export async function moveDeal(id: string, stage: PipelineStage, opts: { lostReason?: string | null } = {}): Promise<Deal | null> {
+  if (await isLiveOrg()) {
+    const before = await leadStageOf(id);
+    const moved = await liveMoveDeal(id, stage, opts);
+    // A move INTO a new stage suggests the next follow-up (B-3). Never fails the move; does nothing until the follow-up migration is applied.
+    if (moved && before !== null && before !== stage) await createStageFollowUp(id, stage);
+    return moved;
+  }
+  const r = await commitDemoOp({ k: "dm", n: newOpId(), at: nowIso(), id, st: stage });
+  if (!r.ok) return r.reason === "not_found" ? null : demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  return r.deal ?? null;
+}
+
+/** A lead's sales activity history, newest first (live organisations only; null in demo mode or when the lead is not found). `includeStages` merges the stage changes,
+ *  each marked kind "stage_change" so they stay distinguishable from human interactions. */
+export async function getLeadActivities(leadId: string, opts: { includeStages?: boolean; limit?: number } = {}): Promise<TimelineEntry[] | null> {
+  return (await isLiveOrg()) ? liveLeadActivities(leadId, opts) : null;
+}
+/** Records a human activity on a lead (live organisations only). Nothing is sent to anyone. */
+export async function recordLeadActivity(leadId: string, input: ActivityInput) {
+  return (await isLiveOrg()) ? liveRecordActivity(leadId, input) : null;
+}
+
+/** Pending follow-up tasks per lead, for the lead list (live organisations only; empty otherwise or before the follow-up migration). */
+export async function getPendingFollowUps(): Promise<Record<string, { count: number; nextDue: string | null }>> {
+  return (await isLiveOrg()) ? Object.fromEntries(await pendingFollowUps()) : {};
+}
+/** Where a lead came from (live only): the stored source, null when never recorded, undefined when it cannot be known yet. */
+export async function getLeadSource(leadId: string): Promise<string | null | undefined> {
+  return (await isLiveOrg()) ? leadSource(leadId) : undefined;
 }
 
 export async function getReports(): Promise<ReportSection[]> {
-  if (await isLiveOrg()) return []; // the report figures are illustrative samples
+  // Live organisations get Sales (from their delivered orders), B2C and Operations (counts of their own records). Every other section is an illustrative sample and is not shown.
+  if (await isLiveOrg()) {
+    const overview = await liveOverviewInput(await readStore());
+    return [await liveSalesReport(), b2cReportSection(overview.enquiries), operationsReportSection(overview)];
+  }
   await tick();
+  const overdueSample = (await readStore()).tasks.filter((t) => isPendingTask(t) && isOverdue(t.dueAt)).length; // the same rule and the same tasks the Tasks page shows
   const s = (label: string, seriesTitle: string, vals: number[], metrics: ReportSection["metrics"]): ReportSection => ({
     id: label.toLowerCase().replace(/[^a-z]+/g, "-"),
     label,
@@ -275,15 +344,22 @@ export async function getReports(): Promise<ReportSection[]> {
     s("Sales", "Revenue by week (₹ thousand)", [182, 204, 198, 236, 251, 289], [{ label: "Revenue", value: "₹12.6L", change: 14.2 }, { label: "Orders", value: "1,184", change: 9.8 }, { label: "AOV", value: "₹1,064", change: 3.9 }]),
     s("B2C", "Enquiries by week", [310, 342, 365, 401, 429, 482], [{ label: "Enquiries", value: "482", change: 12.4 }, { label: "AI resolved", value: "78%", change: 4.1 }, { label: "Avg reply", value: "38s", change: -22 }]),
     s("B2B", "New retailer leads by week", [9, 11, 8, 14, 12, 17], [{ label: "Leads", value: "67", change: 8.1 }, { label: "Qualified", value: "42", change: 11.0 }, { label: "Won", value: "11", change: 22.2 }]),
-    s("Content", "Assets produced by week", [14, 18, 21, 25, 29, 34], [{ label: "Generated", value: "126", change: 31.2 }, { label: "Approval rate", value: "86%", change: 2.4 }, { label: "Avg engagement", value: "6.4%", change: 0.8 }]),
+    s("Content", "Assets produced by week", [14, 18, 21, 25, 29, 34], [{ label: "Generated", value: "126", change: 31.3 }, { label: "Approval rate", value: "86%", change: 2.4 }, { label: "Avg engagement", value: "6.4%", change: 0.8 }]),
     s("Amazon", "Opportunity score (avg)", [58, 60, 63, 61, 66, 69], [{ label: "Opportunities", value: "18", change: -5.3 }, { label: "Avg score", value: "69", change: 4.5 }, { label: "Price gaps", value: "3", change: 0 }]),
     s("AI Agents", "Agent actions by week", [610, 702, 744, 801, 866, 940], [{ label: "Actions", value: "4,663", change: 15.3 }, { label: "Needs human", value: "9%", change: -1.2 }, { label: "Errors", value: "0.4%", change: -0.3 }]),
-    s("Operations", "Tasks completed by week", [21, 26, 24, 33, 31, 38], [{ label: "Tasks done", value: "173", change: 7.6 }, { label: "Overdue", value: "4", change: -2 }, { label: "Avg time to close", value: "1.4d", change: -9.1 }]),
+    s("Operations", "Tasks completed by week", [21, 26, 24, 33, 31, 38], [{ label: "Tasks done", value: "173", change: 7.6 }, { label: "Overdue", value: String(overdueSample), change: 0 }, { label: "Avg time to close", value: "1.4d", change: -9.1 }]),
   ];
 }
 
 export async function getSearchIndex() {
-  if (await isLiveOrg()) return [];
+  if (await isLiveOrg()) {
+    const [customers, retailers] = [await liveCustomers(), (await readStore()).retailers];
+    return [
+      ...customers.map((c) => ({ label: c.name, hint: "Customer", href: `/customers/${c.id}` })),
+      ...retailers.map((r) => ({ label: r.business, hint: "Retailer", href: `/retailers/${r.id}` })),
+      ...(await liveProducts()).map((p) => ({ label: p.name, hint: "Product", href: `/products/${p.id}` })),
+    ];
+  }
   return [
     ...m.customers.map((c) => ({ label: c.name, hint: "Customer", href: `/customers/${c.id}` })),
     ...m.retailers.map((r) => ({ label: r.business, hint: "Retailer", href: `/retailers/${r.id}` })),
@@ -296,10 +372,26 @@ export async function getSearchIndex() {
 export type QueueAgent = "b2c" | "b2b" | "amazon";
 export type QueueResult =
   | { ok: true; approval: Approval }
-  | { ok: false; reason: "not_found" | "already_queued"; error: string };
+  | { ok: false; reason: "not_found" | "already_queued" | "prohibited_claims" | "not_eligible"; error: string };
 
 /** The text is always rebuilt on the server from the sample records; the browser only names the record. */
 export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<QueueResult> {
+  if (await isLiveOrg()) {
+    // B2B (retailers) and B2C (customers and their orders) have real records behind them. Amazon has no live source yet, so it stays refused (never invented).
+    if (agent === "amazon") return { ok: false, reason: "not_found", error: "Amazon suggestions are not connected to a data source yet, so nothing can be queued." };
+    const r = agent === "b2c" ? await liveQueueB2cFollowUp(ref) : await liveQueueB2bFollowUp(ref);
+    if (r.ok) return r;
+    return { ok: false, reason: r.reason, error: r.detail?.length ? `${r.error} ${r.detail.join("; ")}` : r.error };
+  }
+  if (agent !== "amazon") {
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(ref)) return { ok: false, reason: "not_found", error: "Record not found." };
+    const r = await commitDemoOp({ k: "qa", n: newOpId(), at: nowIso(), ag: agent, rf: ref }); // B2C and B2B drafts are recorded in the visitor's signed cookie
+    if (r.ok) return { ok: true, approval: r.approval! };
+    if (r.reason === "already_queued") return { ok: false, reason: "already_queued", error: "This is already waiting in Approvals." };
+    if (r.reason === "not_found") return { ok: false, reason: "not_found", error: "Record not found." };
+    return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
+  }
+  // Amazon keeps its existing per-instance demo behaviour (it is parked and deliberately untouched).
   const s = await writableStore();
   const key = `${agent}:${ref}`;
   const prior = s.links[key] ? s.approvals.find((a) => a.id === s.links[key]) : undefined;
@@ -307,13 +399,7 @@ export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<
 
   let draft: Pick<Approval, "type" | "title" | "preview"> | null = null;
   let log = "";
-  if (agent === "b2c") {
-    const c = m.conversations.find((x) => x.id === ref);
-    if (c) { draft = { type: "Instagram reply", title: `SAMPLE · Reply to ${c.customer}`, preview: suggestedReplyFor(c) }; log = `Drafted a reply to ${c.customer} (simulated, not sent)`; }
-  } else if (agent === "b2b") {
-    const r = s.retailers.find((x) => x.id === ref);
-    if (r) { draft = { type: "B2B outreach", title: `SAMPLE · Follow-up email — ${r.business}`, preview: followUpEmail(r) }; log = `Drafted a follow-up email for ${r.business} (simulated, not sent)`; }
-  } else {
+  {
     const row = m.amazonRows.find((x) => x.id === ref);
     if (row) { draft = amazonActionFor(row); log = `Proposed: ${row.recommendation} (simulated, nothing changed on Amazon)`; }
   }
@@ -322,12 +408,19 @@ export async function queueAgentAction(agent: QueueAgent, ref: string): Promise<
   const approval: Approval = { id: `a-${crypto.randomUUID().slice(0, 8)}`, ...draft, generatedBy: agent, created: "just now", status: "pending", tone: "rose" };
   s.approvals.unshift(approval);
   s.links[key] = approval.id;
-  logActivity(s, { actor: AGENT_NAMES[agent], text: log, agent, ref: agent === "b2b" ? ref : undefined });
+  logActivity(s, { actor: AGENT_NAMES[agent], text: log, agent });
   return { ok: true, approval };
+}
+
+/** Live organisations only: B2C opportunities from the saved customers and orders. The sample demo has none (it uses sample conversations). */
+export async function getB2cOpportunities() {
+  await tick();
+  return (await isLiveOrg()) ? liveB2cOpportunities() : [];
 }
 
 /** For each "agent:ref" this visitor has queued: the approval and its current decision. */
 export async function getActionLinks(): Promise<Record<string, { approvalId: string; status: Approval["status"] }>> {
+  if (await isLiveOrg()) return liveActionLinks();
   const s = await readStore();
   const out: Record<string, { approvalId: string; status: Approval["status"] }> = {};
   for (const [key, id] of Object.entries(s.links)) {
@@ -357,29 +450,34 @@ export async function getDiscovery(): Promise<{ note: string; candidates: Discov
 export type AddLeadResult = { ok: true; retailer: Retailer } | { ok: false; reason: "not_found" | "exists"; error: string };
 
 export async function addDiscoveredRetailer(id: string): Promise<AddLeadResult> {
+  if (await isLiveOrg()) return { ok: false, reason: "not_found", error: "Discovery candidates are sample data and are not available to a live organisation." };
   const c = discoveryCandidates.find((x) => x.id === id);
   if (!c) return { ok: false, reason: "not_found", error: "Candidate not found." };
-  const s = await writableStore();
-  if (s.retailers.some((r) => r.id === `r-${c.id}`)) return { ok: false, reason: "exists", error: "Already added to your leads." };
-  const { score } = scoreCandidate(c.signals);
-  const stage = score >= 75 ? "qualified" : "new";
-  const retailer: Retailer = {
-    id: `r-${c.id}`, business: c.business, location: c.location, category: c.category, score, temperature: temperatureFor(score),
-    status: stage === "qualified" ? "Qualified" : "New", lastActivity: "just now", contact: c.contact, email: "Not collected (sample)", phone: "Not collected (sample)",
-    instagram: c.instagram || "Not found", website: c.website || "Not found", mapsUrl: "https://maps.google.com",
-    qualification: "Added from the SAMPLE discovery list. Fit score comes from the rule-based factors shown on this page.", stage,
-  };
-  s.retailers.unshift(retailer);
-  s.deals.unshift({ id: `d-${retailer.id}`, retailerId: retailer.id, business: retailer.business, location: retailer.location, stage, score, owner: "Anika", updated: "just now" });
-  logActivity(s, { actor: AGENT_NAMES.b2b, text: `Qualified ${retailer.business} (score ${score}) from the sample discovery list`, agent: "b2b", ref: retailer.id });
-  return { ok: true, retailer };
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return { ok: false, reason: "not_found", error: "Candidate not found." };
+  const r = await commitDemoOp({ k: "dr", n: newOpId(), at: nowIso(), id });
+  if (r.ok) return { ok: true, retailer: r.retailer! };
+  if (r.reason === "exists") return { ok: false, reason: "exists", error: "Already added to your leads." };
+  if (r.reason === "not_found") return { ok: false, reason: "not_found", error: "Candidate not found." };
+  return demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
 }
 
 /* ---------- CRM & Sales Ops + Orchestrator ---------- */
 
+/** A live organisation's recommendations: the existing rules over its own records, plus the B2C enquiry and operational rules (src/lib/orchestrator-recs.ts).
+ *  The brief and the suggestion list both build them here, so "Create task" can always find what the brief showed. */
+function liveRecommendations(s: Store, enquiries: B2cEnquirySummary | null, awaitingHandoff: number | null, overdueTasks: number | null): Suggestion[] {
+  const base = buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: [] });
+  const extra = [...b2cRecommendations(enquiries), ...escalationRecommendations(s.tasks), ...operationalRecommendations({ awaitingHandoff, overdueTasks }), ...duplicateLeadRecommendations(s.retailers), ...missingInformationRecommendations(s.retailers)];
+  return mergeRecommendations(base, extra, new Set(s.tasks.filter(isPendingTask).map((t) => t.title)));
+}
+
 export async function getSuggestions(): Promise<Suggestion[]> {
   const s = await readStore();
-  return buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: (await isLiveOrg()) ? [] : m.amazonRows });
+  if (await isLiveOrg()) {
+    const [enquiries, handoff, overdue] = await Promise.all([getB2cEnquirySummary(), liveHandoffSummary(), getOverdueTaskCount()]);
+    return liveRecommendations(s, enquiries, handoff?.awaiting ?? null, overdue);
+  }
+  return buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: m.amazonRows });
 }
 
 /** Turns a suggestion into a task. The suggestion is rebuilt on the server, so the browser only names it. */
@@ -400,18 +498,21 @@ export interface OrchestratorBrief {
 export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
   await tick();
   const s = await readStore();
-  if (await isLiveOrg()) return liveBrief(s);
+  if (await isLiveOrg()) {
+    const opps = await liveB2cOpportunities().then((o) => o.length, () => null); // a failure here must not take the dashboard down
+    const logged = await recentActivityCount(7); // null when the activity table is not set up or unreadable
+    const handoff = await liveHandoffSummary();  // null when the handoff migration is not applied; the brief only reports it, a person does every handoff
+    const enquiries = await getB2cEnquirySummary(); // read-only; same
+    return liveBrief(s, opps, logged, handoff?.awaiting ?? null, enquiries, await getOverdueTaskCount());
+  }
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
   const hot = s.retailers.filter((r) => r.temperature === "HOT").length;
   const open = s.tasks.filter((t) => t.status === "open").length;
   const needsHuman = m.conversations.filter((c) => c.status === "needs_human" || c.status === "new").length;
-  const top = [...m.amazonRows].sort((a, b) => b.opportunity - a.opportunity)[0];
   const inNegotiation = s.deals.filter((d) => d.stage === "negotiation").length;
   const agents: OrchestratorBrief["agents"] = [
     { key: "b2c", name: AGENT_NAMES.b2c, headline: `${needsHuman} enquiries need a reply or a human`, pending: pending("b2c"), href: "/b2c" },
     { key: "b2b", name: AGENT_NAMES.b2b, headline: `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailers tracked`, pending: pending("b2b"), href: "/b2b" },
-    { key: "amazon", name: AGENT_NAMES.amazon, headline: `Top opportunity: ${top.product} (score ${top.opportunity})`, pending: pending("amazon"), href: "/amazon" },
-    { key: "content", name: AGENT_NAMES.content, headline: `${s.social.length} planned posts, ${pending("content")} awaiting approval`, pending: pending("content"), href: "/content" },
     { key: "crm", name: AGENT_NAMES.crm, headline: `${open} open task${open === 1 ? "" : "s"}, ${inNegotiation} deal${inNegotiation === 1 ? "" : "s"} in negotiation`, pending: pending("crm"), href: "/crm" },
   ];
   return {
@@ -424,18 +525,87 @@ export async function getOrchestratorBrief(): Promise<OrchestratorBrief> {
 
 /** What the orchestrator can honestly say for a live organisation: approvals and tasks come from the database, and
  *  every other agent says it is not connected yet instead of quoting sample numbers. */
-function liveBrief(s: Store): OrchestratorBrief {
+function liveBrief(s: Store, b2cOpportunities: number | null, loggedActivities: number | null = null, awaitingHandoff: number | null = null, enquiries: B2cEnquirySummary | null = null, overdueTasks: number | null = null): OrchestratorBrief {
   const pending = (k: AgentKey) => s.approvals.filter((a) => a.status === "pending" && a.generatedBy === k).length;
-  const open = s.tasks.filter((t) => t.status === "open").length;
-  const hrefs: Record<AgentKey, string> = { b2c: "/b2c", b2b: "/b2b", amazon: "/amazon", content: "/content", crm: "/tasks" };
-  const agents = (Object.keys(hrefs) as AgentKey[]).map((key) => ({
-    key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key),
-    headline: key === "crm" ? `${open} open task${open === 1 ? "" : "s"}` : "Not connected to the database yet",
-  }));
+  const open = s.tasks.filter(isPendingTask).length; // open or postponed: the same definition the B2B report uses
+  const hot = s.retailers.filter(isHotLead).length; // a won or lost retailer is not a lead to chase
+  const negotiating = s.deals.filter((d) => d.stage === "negotiation").length;
+  // Only the agents in the delivered scope are listed. Amazon Intelligence and Content & Marketing are parked and are not shown.
+  const hrefs: Record<"b2c" | "b2b" | "crm", string> = { b2c: "/b2c", b2b: "/b2b", crm: "/crm" };
+  const headline = (key: keyof typeof hrefs) =>
+    key === "crm" ? `${open} open task${open === 1 ? "" : "s"}, ${negotiating} deal${negotiating === 1 ? "" : "s"} in negotiation`
+    : key === "b2b" ? `${hot} hot lead${hot === 1 ? "" : "s"}, ${s.retailers.length} retailer${s.retailers.length === 1 ? "" : "s"} tracked${loggedActivities === null ? "" : `, ${loggedActivities} interaction${loggedActivities === 1 ? "" : "s"} logged this week`}${awaitingHandoff ? `, ${awaitingHandoff} won lead${awaitingHandoff === 1 ? "" : "s"} awaiting a customer handoff` : ""}`
+    : key === "b2c" ? [enquiries === null ? null : b2cEnquiryHeadline(enquiries), b2cOpportunities === null ? "Customer opportunities are unavailable right now" : `${b2cOpportunities} customer follow-up opportunit${b2cOpportunities === 1 ? "y" : "ies"} to review`].filter(Boolean).join(". ")
+    : "Not connected to the database yet";
+  const agents = (Object.keys(hrefs) as (keyof typeof hrefs)[]).map((key) => ({ key, name: AGENT_NAMES[key], href: hrefs[key], pending: pending(key), headline: headline(key) }));
   return {
     agents,
-    recommendations: buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: [] }).slice(0, 5),
+    recommendations: liveRecommendations(s, enquiries, awaitingHandoff, overdueTasks),
     feed: s.activity.slice(0, 8),
-    totals: { pending: s.approvals.filter((a) => a.status === "pending").length, openTasks: open, hotLeads: 0 },
+    totals: { pending: s.approvals.filter((a) => a.status === "pending").length, openTasks: open, hotLeads: hot },
   };
+}
+
+/* ---------- Creating customers and retailers (live organisations only: the demo has no create form) ---------- */
+
+export async function createCustomer(input: CustomerInput, opts?: WriteOptions): Promise<Customer | null> {
+  return (await isLiveOrg()) ? liveCreateCustomer(input, opts) : null;
+}
+
+/** Edit a customer (live organisations only). null when the customer is not found or in demo mode. */
+export async function updateCustomer(id: string, input: CustomerInput, opts?: WriteOptions): Promise<Customer | null> {
+  return (await isLiveOrg()) ? liveUpdateCustomer(id, input, opts) : null;
+}
+
+/** Edit a retailer's details (live organisations only). Its pipeline stage and score are untouched. */
+export async function updateRetailer(id: string, input: RetailerInput): Promise<Retailer | null> {
+  return (await isLiveOrg()) ? liveUpdateRetailer(id, input) : null;
+}
+
+/** One activity line after a CSV import. */
+export async function logImport(resource: string, created: number): Promise<void> {
+  if (await isLiveOrg()) await liveImportLog(resource, created);
+}
+
+/** Creates the retailer and its first lead in the pipeline. Returns null in demo mode, where the sample data is read-only. */
+export async function createRetailer(input: RetailerInput, opts?: WriteOptions & { source?: LeadSource | null }): Promise<Retailer | null> {
+  return (await isLiveOrg()) ? liveCreateRetailer(input, opts) : null;
+}
+
+/** The pipeline funnel for a live organisation, counted from its real leads (lost leads are not part of the funnel). */
+function liveFunnel(deals: Deal[]): DashboardSummary["funnel"] {
+  return (["new", "qualified", "contacted", "interested", "negotiation", "won"] as const).map((stage) => ({
+    stage, label: STAGE_LABELS[stage], count: deals.filter((d) => d.stage === stage).length,
+  }));
+}
+
+/* ---------- Creating and editing products (live organisations only: the demo catalogue is read-only) ---------- */
+
+export async function createProduct(input: ProductInput): Promise<Product | null> {
+  return (await isLiveOrg()) ? liveCreateProduct(input) : null;
+}
+
+export async function updateProduct(id: string, input: ProductInput): Promise<Product | null> {
+  return (await isLiveOrg()) ? liveUpdateProduct(id, input) : null;
+}
+
+/** Delete a product (live organisations only). null in demo mode, false when it is not found in this organisation. */
+export async function deleteProduct(id: string): Promise<boolean | null> {
+  return (await isLiveOrg()) ? liveDeleteProduct(id) : null;
+}
+
+/* ---------- Orders. The demo has no sample orders, so it reads empty and cannot write. ---------- */
+
+export async function getOrders(): Promise<Order[]> { await tick(); return (await isLiveOrg()) ? liveOrders() : []; }
+export async function getOrder(id: string): Promise<Order | null> { await tick(); return (await isLiveOrg()) ? liveOrder(id) : null; }
+export async function createOrder(input: OrderInput, opts?: WriteOptions): Promise<Order | null> { return (await isLiveOrg()) ? liveCreateOrder(input, opts) : null; }
+export async function updateOrderStatus(id: string, status: OrderStatus): Promise<Order | null> { return (await isLiveOrg()) ? liveUpdateOrderStatus(id, status) : null; }
+
+/** Won leads this customer was handed off from (live organisations only). */
+export async function getCustomerHandoffs(customerId: string) {
+  return (await isLiveOrg()) ? liveHandoffsForCustomer(customerId) : [];
+}
+/** Won leads by handoff state (live organisations only); null when unknown. */
+export async function getHandoffSummary() {
+  return (await isLiveOrg()) ? liveHandoffSummary() : null;
 }

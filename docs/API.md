@@ -1,8 +1,8 @@
 # API.md — HTTP API source of truth (draft for review)
 
-**Status: DRAFT.** Describes the routes that exist in `src/app/api` today. All of them serve **mock or in-memory
-data**. There is **no authentication, no authorisation, no rate limiting and no database**. Do not expose this
-server to the public internet in its current form.
+**Status: DRAFT.** Describes the routes that exist in `src/app/api` today. In the default `AUTH_MODE=demo` (the public demo, and `main`) all of them serve **mock or in-memory
+data** with no authentication. On the feature branch with `AUTH_MODE=required`, every route needs a verified session, a role permission and a membership, and a real
+(non-demo) organisation is served from its own database rows: see section 7. Do not run the default demo mode with real client data.
 
 See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open question).
 
@@ -21,7 +21,7 @@ See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open
 | Method & path | Purpose | Notes |
 |---|---|---|
 | `GET /api/dashboard/summary?range=` | KPIs, funnel, trend, agents, and the dashboard lists | `range`: `today`, `7d`, `30d`, `90d`, `custom`. Only scales four KPI counts (mock behaviour). `custom` behaves like `7d`. |
-| `GET /api/leads` | B2B retailer list | Same data as `/api/retailers`. |
+| `GET /api/leads` | B2B retailer list | Same data as `/api/retailers`. In a live organisation each record carries the saved `score`/`temperature` and a `scoring` explanation (factors, points); see `docs/B2B_LEAD_SCORING.md`. |
 | `GET /api/retailers` · `GET /api/retailers/:id` | Retailers | `404` when unknown. |
 | `GET /api/customers` · `GET /api/customers/:id` | Customers | `404` when unknown. |
 | `GET /api/conversations` | Conversations with messages | No `:id` route. |
@@ -29,15 +29,46 @@ See `docs/DATABASE.md` for the legend (confirmed / requested / assumption / open
 | `GET /api/content` · `GET /api/content/calendar` | Content items; calendar returns items that are not yet published | |
 | `GET /api/tasks` · `POST /api/tasks` | List / create task | `POST` body: `title` (1–200 chars, required), `due`, `assignee`, `priority` (`high`/`medium`/`low`, default `medium`). Returns `201`. |
 | `PATCH /api/tasks/:id` | Update status / due / assignee | `status`: `open`/`done`/`postponed`. |
-| `PATCH /api/pipeline/:id` (alias `/api/leads/:id`) | Move a pipeline card | Body `{ "stage": <PipelineStage> }`; id is the **deal** id (`d-<retailerId>`). |
+| `PATCH /api/customers/:id` · `PATCH /api/retailers/:id` | Edit a customer / retailer (live organisations; M2) | Same body as `POST /api/customers` / `/api/retailers`; every editable field is replaced (blank clears). `400` invalid; `403` viewer or database refusal; `404` not in this organisation, or the sample demo. A retailer's stage and score are not changed. |
+| `POST /api/import/:resource` | CSV import for `customers`, `retailers`, `tasks`, `orders` (live organisations; M2) | Body `{ csv, commit? }`. No `commit`: preview, nothing saved. `commit: true`: re-check and save valid, non-duplicate rows; returns `{ report, created, failed }`. Max 200 rows. `400` no `csv`; `403` viewer or cross-site; `404` unknown resource or sample demo. See `docs/M2_DATA_ENTRY_AND_IMPORT.md`. |
+| `PATCH /api/pipeline/:id` (alias `/api/leads/:id`) | Move a pipeline card | Body `{ "stage": <PipelineStage>, "lostReason"?: string }`; id is the **deal** id (`d-<retailerId>`). In a live organisation the database enforces the stage transition matrix: a refused move is a **409** with a plain message; `lostReason` (max 500) is stored only with a move to `lost`. See `docs/B2B_LEAD_INTEGRITY.md` (needs migration `20261115...`, not yet applied). |
 | `GET /api/approvals` | All approvals | |
 | `POST /api/approvals/:id/approve` · `/reject` · `/edit` | Decide an approval | Optional `note` (≤500). `edit` requires `title` and/or `preview` (≤6000). Each successful call appends an audit entry. `404` unknown id; `409` already decided; `422` when approving a Content draft that contains prohibited wording. Approving executes, sends and publishes nothing. |
 | `GET /api/agents/status` · `GET /api/agents/activity` | Five agents' status; activity log | |
-| `GET /api/amazon/insights` | Amazon sample tables | Inherited feature; see §4. |
+| `GET /api/amazon/insights` | Demo: Amazon sample tables. Live organisation (M5): stored rules-based insights for the configured Amazon environment | See `docs/M5_AMAZON_INTELLIGENCE.md`. |
+| `GET /api/amazon/connection` · `POST /api/amazon/connection` | Live organisations (M5): connection state (any member) · verify the Amazon India connection (`amazon:sync`, owner/admin) | `404` for demo organisations; `503` when Amazon is not configured or the tables are not installed. Read-only toward Amazon. |
+| `POST /api/amazon/sync` | Live organisations (M5): run ONE bounded sync step `{ kind: orders\|catalog\|inventory\|reports }` (`amazon:sync`, owner/admin) | Answers `{ status: done\|more\|waiting\|failed, counts, retryAfterMs? }`; the browser repeats until done. No background worker. The environment comes from server configuration, never the request. |
+| `POST /api/amazon/insights/generate` | Live organisations (M5): run the deterministic rules over synchronised data (`agents:run`) | No AI and no call to Amazon. |
+| `POST /api/amazon/insights/:id/queue` | Live organisations (M5): send one insight to Approvals (`agents:run`) | `409` for sandbox (simulated) insights, already queued or dismissed; `404` unknown; `422` claim guard. Approving records a decision only. |
 | `GET /api/reports` | Report sections | Mock numbers. |
 | `POST /api/agents/b2c/run` | Run the B2C Sales Agent prototype | Body `{ "enquiry": string }`, 1–1000 chars. Returns a `B2CAgentResult`. **Drafts only: nothing is sent, stored or logged.** `messageSent` is always `false`. |
 | `POST /api/agents/content/run` | Draft content for a SAMPLE product or pack | See §1.4. Returns `{ draft, note? }`. **Nothing is stored, sent or published.** |
 | `POST /api/agents/content/submit` | Queue a draft for human review | Same body. The server regenerates the draft, then creates a `pending` Content approval. `201`; `404` unknown target; `409` identical draft already pending; `422` blocked draft. |
+| `GET/POST /api/b2b/leads/:id/tasks` | B2B lead follow-up tasks (B-3) | GET `data:read`, POST `tasks:write` `{ title, due?, priority?, description? }`. Live organisations only; needs the B-3 migration (`503` before it). See `docs/B2B_LEAD_TASKS.md`. |
+| `PATCH /api/b2b/leads/:id/tasks/:taskId` | Edit or complete a lead task | `tasks:write`; any of `title, due, priority, description, status`. `404` for another lead or organisation; `409` if reopening would duplicate a pending task. |
+| `GET/POST /api/b2b/leads/:id/activities` | B2B sales activity history (B-4) | GET `data:read` (`?limit`, `?includeStages=true`); POST `pipeline:write` `{ type, description, occurredAt? }`, type is call, whatsapp, email, meeting, note or follow_up_outcome. Records only; nothing is sent. Append-only. Needs the B-4 migration (`503` before it). See `docs/B2B_LEAD_ACTIVITY.md`. |
+| `GET /api/b2b/retailers/:id/activities` | Activity across a retailer's leads | `data:read`. |
+| `GET/POST /api/b2b/stale` | Stale leads (no stage change for 14 days) and their follow-up tasks | GET lists (`data:read`); POST creates one task per stale lead without a recent one, at most 50 per run (`tasks:write`). No scheduler. |
+| `GET /api/b2b/report` | B2B sales report (B-6) | `data:read` (every role). `?range=30d\|90d\|365d\|all` (default 90d) or `range=custom&from=YYYY-MM-DD&to=YYYY-MM-DD` (`to` is the last day included), `?bucket=day\|week\|month`. Returns `{ window, report }` from one read-only database function; `400` for a bad date range, `404` in the sample demo, `503` until the B-6 migration (and B-1, B-3, B-4) are applied. See `docs/B2B_SALES_REPORT.md`. |
+| `GET/POST /api/b2b/leads/:id/handoff` | Won lead to customer / order handoff (B-7) | GET `data:read`: retailer, recorded handoff, matching customers (by email, phone, Instagram) and linkable orders. POST needs `pipeline:write` and `orders:write`: `{ customer?: {mode:"link",id}\|{mode:"create",name,...}, order?: {mode:"none"}\|{mode:"link",id}\|{mode:"create",total?,lineItems?} }`. Only a won lead; atomic and repeatable; `409` for a duplicate customer (with `matches`), a changed completed handoff or any rule refusal; no total means no order and a pending handoff. Needs the B-7 migration (`503` before it). See `docs/B2B_WON_HANDOFF.md`. |
+| `POST /api/b2b/leads/:id/handoff/correct` | Correct a wrong handoff (B-7) | Owner/admin only (`handoff:correct`). Body `{ reason }` (1 to 500 characters, required, else `400`). Marks the active handoff corrected and keeps it; nothing is deleted or edited, the stage is untouched, one activity row is written; the lead can then be handed off again. `404` when there is no active handoff. See `docs/B2B_WON_HANDOFF.md`. |
+
+**B2C enquiry endpoints (live organisations only; 503 until the B2C migrations are applied; demo organisations get 404; signed-out callers get 401).** Writes need permission `enquiries:write` (owner, admin, approver, staff) and same-site JSON; reads need membership (a viewer may read). Another organisation's ids are always 404. Nothing here sends a message to a customer.
+
+| Route | Purpose | Notes |
+|---|---|---|
+| `GET /api/b2c/enquiries` | List enquiries, newest activity first | `?status=&customerId=&limit=&offset=` (limit 1–100, default 50); `page: { limit, offset, hasMore }`. Bad filters are 400. |
+| `POST /api/b2c/enquiries` | Log an enquiry | `{ source, message, productId?, customerId? \| customer?: { name, email?, phone?, instagram?, city? } }` → 201 `{ data, customer: { id, created } \| null, warning? }`. The customer is found or created **inside the same database transaction** (email, then Instagram, then phone; phone match is country-code aware; ambiguity links nobody and sets `warning`). The same message from the same customer on the same channel within 10 minutes → **409** `{ existingId }`. |
+| `GET /api/b2c/enquiries/:id` | Conversation, follow-ups, history | 404 for unknown, malformed or other-organisation ids. |
+| `GET /api/b2c/enquiries/:id/messages` | Paginated messages, oldest first | `?limit=&offset=`; stable order (time, then id); each message carries its approval status. |
+| `POST /api/b2c/enquiries/:id/recommendations` | Grounded product recommendations | Image URL, `catalogueGaps`, `catalogueNotes`; nothing invented. |
+| `POST /api/b2c/enquiries/:id/reply` | Draft a reply (template; AI only if enabled) | Scenario-aware (`product_enquiry`, `comparison`, `purchase_intent`, `general`, `needs_human`); `needs_human` never reaches AI. Saved as a draft, never sent. |
+| `POST /api/b2c/enquiries/:id/messages/:mid/{edit,submit,mark-sent}` | Edit a draft, send it to the Approval Centre, record that a person sent it | Submit is atomic and idempotent; approval is decided in Approvals only. |
+| `POST /api/b2c/enquiries/:id/follow-up` | Create a follow-up | `{ dueDate, reason, priority?, assigneeId? }`; one **open** follow-up per enquiry (unique index) → 409. |
+| `PATCH /api/b2c/enquiries/:id/follow-ups/:fid`, `POST …/complete` | Update, postpone, reopen or complete | Status is guarded; repeating the same status is 409 (safe), a concurrent change is 409 `invalid_state`. |
+| `POST /api/b2c/enquiries/:id/{close,reopen}` | Close or reopen | Close is refused (409) while a reply awaits approval, and the database serialises it against a concurrent submit. |
+
+Error mapping: 400 invalid input, 401 signed out, 403 role or cross-site, 404 not found or other organisation, 409 duplicate or wrong state, 422 claim guard or non-member assignee, 503 migration not applied, 500 logged fault. Full behaviour and limits: `docs/B2C_SALES_AGENT.md`; verification status: `docs/B2C_ACCEPTANCE_REPORT.md`.
 
 ### 1.3 B2C Sales Agent route contract (`POST /api/agents/b2c/run`)
 Response fields (see `src/types/b2c-agent.ts`): `enquiry`, `intent`, `intentConfidence` (0–1, rule-based, not a model
@@ -87,7 +118,7 @@ covers the reads; gaps are in §3.
 - No `POST`/`PATCH /api/leads`, no `POST` for customers/retailers/conversations/products.
 - No `GET /api/conversations/:id`; no pagination, sorting or filtering parameters (the brief asked for pagination and server-side filtering).
 - No `GET /api/agents/runs` or action endpoints; no orchestration.
-- No webhook or inbound endpoints (Instagram, Amazon, Flipkart).
+- No webhook or inbound endpoints (Instagram, Amazon, Flipkart). The Amazon integration (M5) is pull-only and read-only: the app calls Amazon's SP-API on an owner/admin's request; nothing is pushed to Amazon and Amazon calls nothing here.
 
 ## 4. Assumptions
 1. Auth will use session-based identity so the actor is derived server-side, never from the request body.
@@ -106,7 +137,7 @@ Status follows the linked approval: pending, approved, rejected. Decisions are m
 
 ## 4b. Cross-agent demo endpoints
 Demo only. Every call works on the visitor's private in-memory copy. Nothing is sent, posted or changed anywhere.
-- `POST /api/agent-actions {agent: b2c|b2b|amazon, ref}`: queues the agent's suggestion in Approvals (201; 409 if already pending; 404 unknown record). The text is rebuilt on the server from sample records.
+- `POST /api/agent-actions {agent: b2c|b2b|amazon, ref}`: queues the agent's suggestion in Approvals (201; 409 if already pending; 404 unknown record; 422 if the draft needs a client-approved claim). The text is rebuilt on the server. In the demo it comes from sample records. In a real organisation `b2b` and `b2c` are connected. `b2b`: `ref` is a retailer id and the body is a plain template follow-up email. `b2c` (M4): `ref` is a customer id; the opportunity is recomputed on the server from the customer's saved orders and the body is a generic template, approval type "B2C Follow-up"; 404 unknown or other-organisation customer, 409 when there is no current opportunity, the latest order was returned or cancelled, or there is no usable email or phone. `amazon` answers 404 ("not connected to a data source yet"). Needs `agents:run` (owner, admin, approver, staff).
 - `GET /api/b2b/discover`: fixed SAMPLE retailer candidates with rule-based fit scores. `POST {id}` adds one to the visitor's leads and pipeline.
 - `GET /api/crm/suggestions`: rule-based next actions. `POST {key}` creates a task from one.
 - `GET /api/orchestrator/brief`: cross-agent summary (per-agent headline, pending approvals, recommendations, latest activity). Read-only.
@@ -122,3 +153,11 @@ Demo only. Every call works on the visitor's private in-memory copy. Nothing is 
 ## 6. Dependencies
 Authentication and database decisions (`docs/DATABASE.md`); a staging environment; client-owned accounts for any integration.
 Security note: the Next.js version is 16.4.1 (patched for GHSA-673q-mjm6-r5xr, GHSA-2464-fhr4-w9xw, GHSA-p3m5-59mp-jv5r).
+
+## 7. Behaviour in `AUTH_MODE=required` (feature branch)
+- **Order of checks:** session (401) then role permission and membership (403) then, for writes, same-origin JSON (403) then input validation (400). The organisation always comes from the verified session, never from the request.
+- **Database refusals:** when Row Level Security refuses a write, every write route answers **403** (previously the older routes for tasks, pipeline and approvals answered 500). A clash such as a duplicate SKU or a foreign key to another organisation answers **409**. Any other database failure is a 500.
+- **Complete lists:** collection reads fetch every row in pages of 1000, so a response is never silently cut at the API's row limit. A single list above 10,000 rows returns an error rather than an incomplete list. The agent activity feed is intentionally the latest 50 entries only.
+- **Tasks:** `PATCH /api/tasks/:id` with `assignee` answers **409** for a real organisation (assignees are not stored yet). `due: "Postponed +1 day"` with `status: "postponed"` moves the stored due date one day later. A new live task has no assignee ("Unassigned"); the `assignee` field in `POST /api/tasks` is used by the demo only.
+- **Content approval:** a post is shown as approved or rejected only when an approval whose meta names that post (`meta.postId`, written at submit) says so. A status or `approval_id` written directly to the table is not believed.
+- **Connected resources:** tasks, approvals, audit, activity, customers, retailers, leads, products, content posts, orders and the Sales report. `GET /api/conversations` and `GET /api/amazon/insights` return empty arrays/objects for a real organisation; `POST /api/agents/b2c/run` answers 501; `POST /api/b2b/discover` answers 404 ("not connected"); `POST /api/agent-actions` works for `b2b` and `b2c` (see above) and answers 404 for `amazon`.

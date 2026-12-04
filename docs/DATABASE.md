@@ -1,8 +1,11 @@
 # DATABASE.md — Data model source of truth (draft for review)
 
-**Status: DRAFT. No database exists.** Nothing in this repository is connected to Supabase or any database.
-This document describes what is implemented today and what is still undecided. It is **not** an approved schema.
-Do not create tables from this document until the open questions below are answered by the client.
+**Status: DRAFT.** Update (feature branch `feature/supabase-foundation`, not on `main`): a Supabase schema now exists in
+`supabase/migrations/20261101000000_foundation.sql` (13 tables: `organizations`, `profiles`, `memberships`, `customers`, `products`, `retailers`,
+`leads`, `orders`, `tasks`, `approvals`, `content_items`, `agent_activity`, `audit_log`, all with Row Level Security) and a real (non-demo)
+organisation reads and writes them when `AUTH_MODE=required`. That schema is described in `docs/SUPABASE_SETUP.md`. There are **no tables** for conversations, messages or
+Amazon data (B2C Sales and Amazon Intelligence have no live data source). The rest of this document describes the **sample data layer** (in-memory, the public demo and demo
+organisations) and what is still undecided. It is **not** an approved schema; do not add tables from it until the open questions below are answered by the client.
 
 Legend used throughout `docs/DATABASE.md`, `docs/API.md` and `docs/UX_FLOWS.md`:
 
@@ -95,3 +98,10 @@ agent runs, agent actions, recommendations, brand assets, follow-ups as a separa
 - Authentication decision (see `docs/API.md` §5), because row-level security depends on user identity.
 - Answers to §4 before any migration is written.
 - A migration process and a separate staging database (see the deployment strategy).
+
+## Product description and image link (Milestone 1.1)
+
+`supabase/migrations/20261113000000_product_description_image.sql` adds two optional columns to `products`: `description` (text, at most 2000 characters) and `image_url`
+(an https link of at most 2048 characters, no spaces; a link, not an uploaded file, so no storage bucket is involved). It adds no table, policy, grant or function; the
+existing row level security and grants already cover the columns. **Status: NOT APPLIED.** Apply it before using the app version that reads these columns: until it is
+applied, the live Products page cannot read them. The API (`POST /api/products`, `PATCH /api/products/{id}`) takes `description` and `imageUrl` and returns them on the product.

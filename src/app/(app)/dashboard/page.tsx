@@ -3,8 +3,10 @@ import type { Metadata } from "next";
 import { getCurrentUser, getDashboardSummary, getOrchestratorBrief } from "@/services";
 import { isLiveOrg } from "@/lib/auth/access";
 import { OrchestratorCard } from "@/components/agent-views";
+import { B2cEnquiryCard } from "@/components/b2c-enquiry-card";
+import { LiveKpiRow } from "@/components/live-kpi-row";
 import { PageHeader, SectionHeader, DashboardCard } from "@/components/ui";
-import { KpiCard, AgentStatusCard, ConversationList, RetailerTable, ContentList, AmazonInsightTable } from "@/components/domain";
+import { KpiCard, AgentStatusCard, ConversationList, RetailerTable } from "@/components/domain";
 import { PipelineFunnel, TrendChart } from "@/components/charts";
 import { ApprovalQueue, RangeSelect, TaskList } from "@/components/interactive";
 
@@ -35,6 +37,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
       )}
 
+      {live && d.liveKpis && <LiveKpiRow kpis={d.liveKpis} />}
+
       <OrchestratorCard brief={brief} />
 
       {!live && (
@@ -64,6 +68,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         </>
       )}
 
+      {live && d.b2cLive && <B2cEnquiryCard summary={d.b2cLive} />}
+
       <section>
         <SectionHeader title="Awaiting your approval" href="/approvals" />
         <ApprovalQueue initial={d.approvals} compact />
@@ -76,23 +82,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         <RetailerTable rows={d.retailers} />
       </DashboardCard>
 
-      <div className="grid even">
-        <DashboardCard>
-          <SectionHeader title="Content calendar" href="/content?tab=calendar" />
-          <ContentList items={d.content} />
-        </DashboardCard>
-        <DashboardCard flush>
-          <div style={{ padding: "22px 22px 0" }}><SectionHeader title="Amazon intelligence" href="/amazon" /></div>
-          <AmazonInsightTable rows={d.amazon} />
-        </DashboardCard>
-      </div>
-
         </>
       )}
 
       <section>
         <SectionHeader title="Tasks & follow-ups" href="/tasks" />
-        <TaskList initial={d.tasks} />
+        <TaskList initial={d.tasks} live={live} />
       </section>
     </div>
   );

@@ -32,10 +32,12 @@ const NAV = [
 
 interface SearchItem { label: string; hint: string; href: string }
 
-export function AppShell({ user, notifications, searchIndex, pending, canSignOut = false, children }: {
+export function AppShell({ user, notifications, searchIndex, pending, canSignOut = false, canResetDemo = false, children }: {
   user: User; notifications: AppNotification[]; searchIndex: SearchItem[]; pending: number;
   /** True only when sign-in is required; the public demo has no session to end. */
-  canSignOut?: boolean; children: ReactNode;
+  canSignOut?: boolean;
+  /** True only for the sample demo: shows the control that forgets this visitor's demo changes. */
+  canResetDemo?: boolean; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
@@ -67,6 +69,7 @@ export function AppShell({ user, notifications, searchIndex, pending, canSignOut
             </div>
           ))}
         </nav>
+        {canResetDemo && <ResetDemo />}
         <div className="userbox">
           <Avatar name={user.name} />
           <div className="who"><b>{user.name}</b><span>{user.role}</span></div>
@@ -83,6 +86,33 @@ export function AppShell({ user, notifications, searchIndex, pending, canSignOut
         <Topbar notifications={notifications} searchIndex={searchIndex} onMenu={() => setOpen(true)} />
         <main className="content" id="main">{children}</main>
       </div>
+    </div>
+  );
+}
+
+/** Forgets this visitor's demo changes (approvals, tasks, pipeline moves) and returns the sample data to how it started. */
+function ResetDemo() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function reset() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/demo/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      setMsg(res.ok ? "Demo reset" : "Could not reset");
+      if (res.ok) router.refresh();
+    } catch {
+      setMsg("Could not reset");
+    }
+    setBusy(false);
+    setTimeout(() => setMsg(null), 2600);
+  }
+  return (
+    <div style={{ padding: "0 14px 10px" }}>
+      <button className="btn sm" type="button" onClick={reset} disabled={busy} data-testid="reset-demo" title="Forget the changes you made in this demo">
+        {busy ? "Resetting…" : "Reset demo"}
+      </button>
+      {msg && <span role="status" className="muted" style={{ marginLeft: 8, fontSize: 12 }}>{msg}</span>}
     </div>
   );
 }
