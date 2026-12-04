@@ -2,7 +2,7 @@
 
 Prepared 2026-11-16. **Nothing in this document has been carried out.** No migration was applied, no setting or user was changed, nothing
 was deployed, and the existing public demo (`https://cheri-and-co.vercel.app`) is untouched. Each step says who does it. Supabase project:
-`ciodkacwdbktuimriuss`. Related: `docs/SUPABASE_SETUP.md`, `docs/APP_DEPLOYMENT_PREPARATION.md` (sections 3 to 9).
+`ciodkacwdbktuimriuss`. Related: `docs/SUPABASE_SETUP.md`, `docs/HANDOVER.md`.
 
 Do the steps in this order. Stop at the first failure and report it.
 
@@ -75,7 +75,7 @@ Never create an organisation with `is_demo = true` for the real client. Roles av
 
 ## Step 4. Test-account policy and sign-in test (you)
 
-**A decision is needed first.** The recorded decision B in `docs/APP_DEPLOYMENT_PREPARATION.md` says: one Owner test account, in a
+**A decision is needed first.** The recorded decision B in `docs/HANDOVER.md` says: one Owner test account, in a
 **staging** Supabase project only, and **no test user in production**. But `ciodkacwdbktuimriuss` is currently the only project and is being
 treated as production. Choose one:
 - **(Recommended) Use a separate staging Supabase project** for the test account. Create it, apply the foundation migration there, and run

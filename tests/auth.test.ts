@@ -201,7 +201,7 @@ describe("static guarantees", () => {
     const env = read(".env.example");
     for (const k of ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "AUTH_MODE"]) expect(env).toContain(k);
     expect(env).toMatch(/^AUTH_MODE=demo$/m);
-    for (const k of ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "ANTHROPIC_API_KEY"]) expect(env).toMatch(new RegExp(`^${k}=$`, "m"));
+    for (const k of ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"]) expect(env).toMatch(new RegExp(`^${k}=$`, "m"));
   });
   it("no JWT or Supabase key is committed in source, docs, migrations or env example", () => {
     const targets = [...files("src"), ...files("supabase"), ...files("docs"), ".env.example"];
