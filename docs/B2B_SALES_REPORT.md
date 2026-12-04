@@ -27,7 +27,7 @@ It must be applied **after** the B-1, B-3 and B-4 migrations (it reads `leads.so
 ## Metric definitions
 
 - **Total / open / closed**: leads; open = stage not won or lost; closed = won + lost.
-- **Temperature**: score ≥ 75 Hot, ≥ 55 Warm, otherwise Cold (the existing B-2 rule, read from the saved `temperature`). A lead with **no saved score is "Not scored"** and is never counted as Cold. A saved score of 0 is a real score (Cold).
+- **Temperature**: score ≥ 75 Hot, ≥ 55 Warm, otherwise Cold (the existing B-2 rule, read from the saved `temperature`). Temperature counts describe **open leads only**: a won or lost lead is in no temperature class (migration `20261122`; the earlier function counted closed HOT leads). A lead with **no saved score is "Not scored"** and is never counted as Cold. A saved score of 0 is a real score (Cold).
 - **Source**: as stored. A NULL source is returned as NULL and shown as **"Unknown"**; it is never merged into manual.
 - **Won / lost (conversion)**: cohort leads currently at won / lost.
 - **Win rate** = won ÷ (won + lost) over the cohort. Open leads are excluded from the denominator (they have not had the chance to convert). Zero closed leads → "Not available", never 0% or 100%. Per-source win rates use the same formula and carry a "small sample" note under 5 closed leads.
@@ -36,7 +36,7 @@ It must be applied **after** the B-1, B-3 and B-4 migrations (it reads `leads.so
 - **Time in current stage** (open leads): now − the latest history entry into the lead's current stage. Buckets 0–7, 8–14, 15–30, 31+ days. **No history → "Unknown"** (not 0). Average days per open stage is NULL when no open lead is in that stage.
 - **Idle / stale**: idle = days since `last_activity_at` (the later of the last stage change and the last recorded interaction, B-4). **Stale** = open and `last_activity_at` older than 14 days — the same rule and threshold as the B-3 stale-lead list, so the counts agree.
 - **No interaction logged**: open leads with no `lead_activities` row ever.
-- **Pending follow-ups**: lead tasks (`lead_id` not null) with status open or postponed. Overdue = due before now; due next 7 days = from now up to 7 days; no due date counted separately; kind from `trigger_key` (`stage:*`, `stale`, none = added by hand). Tasks not linked to a lead are not included.
+- **Pending follow-ups**: lead tasks (`lead_id` not null) with status open or postponed. Overdue = due DATE (UTC) before today's date (due today is not overdue; migration `20261122`, which replaced the earlier "due before now" rule); due next 7 days = today through today + 6 (UTC dates); no due date counted separately; kind from `trigger_key` (`stage:*`, `stale`, none = added by hand). Tasks not linked to a lead are not included.
 - **Sales activity**: count of `lead_activities` by type, distinct leads touched, and a trend by day / week (Monday start) / month, UTC, by `occurred_at`. **These are manual records, not proof that anything was sent.**
 - **Category / location**: grouped on the trimmed, lower-cased value, so case and spacing do not split a group; blank or missing becomes one "No category" / "No location" group (key NULL). The 20 largest groups are returned with the number of distinct groups; each has stage and temperature distribution.
 

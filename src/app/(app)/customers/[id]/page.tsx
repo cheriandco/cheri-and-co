@@ -4,7 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
-import { getActivities, getConversations, getCustomer, getCustomerHandoffs, getTasks } from "@/services";
+import { getCustomerActivity, getConversations, getCustomer, getCustomerHandoffs, getTasks } from "@/services";
 import { PageHeader, DashboardCard, SectionHeader, Avatar, StatusBadge, EmptyState } from "@/components/ui";
 import { ActivityTimeline } from "@/components/domain";
 import { RecordForm } from "@/components/record-form";
@@ -18,7 +18,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
   const canEdit = live && can((await getAuthUser())?.role, "pipeline:write");
   const customer = await getCustomer(id);
   if (!customer) notFound();
-  const [convos, tasks, activities, handoffs] = await Promise.all([getConversations(), getTasks(), getActivities(), getCustomerHandoffs(id)]);
+  const [convos, tasks, activities, handoffs] = await Promise.all([getConversations(), getTasks(), getCustomerActivity(id), getCustomerHandoffs(id)]);
   const mine = convos.filter((c) => c.customerId === id);
   const myTasks = tasks.filter((t) => t.href === `/customers/${id}`);
 

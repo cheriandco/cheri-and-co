@@ -10,6 +10,7 @@ import { RecordForm } from "@/components/record-form";
 import { StaleLeadsPanel } from "@/components/lead-panels";
 import { followUpFor } from "@/lib/agent-logic";
 import { DiscoveryPanel, QueueButton } from "@/components/agent-actions";
+import { LiveDiscoveryPanel } from "@/components/live-discovery";
 import { PageHeader, DashboardCard, SectionHeader, FilterBar, SimBadge, StatusBadge } from "@/components/ui";
 import { ActivityTimeline, LeadTable, RetailerTable } from "@/components/domain";
 import { PipelineFunnel } from "@/components/charts";
@@ -34,6 +35,7 @@ export default async function B2BPage({ searchParams }: { searchParams: Promise<
     <div className="stack">
       <PageHeader eyebrow="B2B Lead Agent" title="B2B Leads" subtitle="Retailers discovered and qualified by your lead agent, ranked by fit." actions={live ? <Link className="btn" href="/b2b/report">Sales report</Link> : undefined} />
       {!live && <DiscoveryPanel note={discovery.note} candidates={discovery.candidates} />}
+      {live && <LiveDiscoveryPanel canWrite={canWrite} />}
       {canWrite && (
         <DashboardCard>
           <SectionHeader title="Add a lead" />

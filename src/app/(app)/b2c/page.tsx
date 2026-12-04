@@ -12,6 +12,8 @@ import { PageHeader, DashboardCard, SectionHeader, FilterBar, EmptyState, Avatar
 import { ConversationList } from "@/components/domain";
 import { B2CAgentPanel } from "@/components/b2c-agent-panel";
 import { EnquiryWorkspace, NewEnquiryForm } from "@/components/enquiry-panels";
+import { InstagramSimulator } from "@/components/instagram-simulator";
+import { simulatorAllowed } from "@/lib/b2c-auto/simulator-guard";
 import { PurchaseIntentBadge } from "@/components/enquiry-reading";
 import { PAGE_SIZE, SOURCE_LABELS, STATUS_FILTERS, STATUS_LABELS, STATUS_TONE, clipLine, readEnquiryFilters, whenText } from "@/lib/b2c-ui";
 import { getEnquiryList, getEnquiryPage } from "@/services/b2c-view";
@@ -73,6 +75,7 @@ async function EnquiryList({ q, canWrite }: { q: { status?: string; offset?: str
   const keep = (extra: Record<string, string>) => new URLSearchParams({ ...(filters.status === "all" ? {} : { status: filters.status }), ...extra }).toString();
   return (
     <div className="stack">
+      {canWrite && simulatorAllowed({ NODE_ENV: process.env.NODE_ENV }) && <InstagramSimulator />}
       {canWrite && <NewEnquiryForm />}
       <DashboardCard flush>
         <div style={{ padding: "22px 22px 0" }}>

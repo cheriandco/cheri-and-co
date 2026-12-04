@@ -5,6 +5,8 @@
 import type { PipelineStage } from "@/types";
 import { STALE_DAYS } from "./b2b-followups";
 import type { ActivityType } from "./b2b-activities";
+import { daysUntilDue, isOverdue } from "./overdue";
+import { isHotLead } from "./task-rules";
 
 export type BucketSize = "day" | "week" | "month";
 export type TemperatureClass = "HOT" | "WARM" | "COLD" | "other" | "unscored";
@@ -119,3 +121,30 @@ export function describeWindow(w: ReportWindow): string {
 
 export const REPORT_STALE_DAYS = STALE_DAYS;
 export const hasAnyData = (r: SalesReport): boolean => r.pipeline.total > 0 || r.activity.total > 0 || r.ageing.tasks.pending > 0;
+
+/* ---- The agreed definitions, as pure TypeScript ------------------------------------------------------------------------------------------------------------
+ *  The database function counts these inside the database. Until its correction ships (a separate, approved migration), it still compares due INSTANTS and counts
+ *  every HOT lead including won and lost ones. These helpers state the definition the whole application uses, so the report, the dashboard and the Orchestrator can
+ *  be checked against one rule, and the corrected SQL can be tested against them. */
+
+/** Overdue and undated pending tasks, by the application's one rule (src/lib/overdue.ts): a pending task is overdue when its due DATE (UTC) is before today's
+ *  date (UTC); due today is not overdue; no date is never overdue. `dueNext7Days` is today through today + 6 (UTC dates), so overdue, due soon and undated never leave a gap. `oldestOverdueDays` is whole calendar days (UTC) past due for the oldest overdue task, or null. */
+export function taskWorkload(tasks: { dueAt: string | null }[], now: Date = new Date()): { pending: number; overdue: number; noDueDate: number; dueNext7Days: number; oldestOverdueDays: number | null } {
+  let overdue = 0, noDueDate = 0, dueNext7Days = 0, oldest: number | null = null;
+  for (const t of tasks) {
+    if (!t.dueAt) { noDueDate++; continue; }
+    const days = daysUntilDue(t.dueAt, now);
+    if (days !== null && days >= 0 && days < 7) dueNext7Days++; // today through today + 6 (UTC dates)
+    if (!isOverdue(t.dueAt, now)) continue;
+    overdue++;
+    const past = -(days ?? 0);
+    if (oldest === null || past > oldest) oldest = past;
+  }
+  return { pending: tasks.length, overdue, noDueDate, dueNext7Days, oldestOverdueDays: oldest };
+}
+
+/** Leads that are hot AND still in play: scored, HOT, and not won or lost. An unscored lead is never hot, whatever its saved temperature says (the report's
+ *  "unscored" class), and a won or lost lead is never an active hot lead. */
+export function activeHotCount(leads: { stage: PipelineStage; temperature: string | null; score: number | null }[]): number {
+  return leads.filter((l) => l.score !== null && isHotLead({ stage: l.stage, temperature: l.temperature as "HOT" | "WARM" | "COLD" })).length;
+}

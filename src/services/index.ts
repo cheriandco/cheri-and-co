@@ -18,9 +18,10 @@ import { renderDraft } from "@/lib/content-agent/render";
 import type { CustomerInput, LeadSource, OrderInput, ProductInput, RetailerInput } from "@/lib/validate";
 import {
   liveCreateCustomer, liveCreateProduct, liveCreateRetailer, liveImportLog, liveQueueB2bFollowUp, liveQueueB2cFollowUp, liveB2cOpportunities, liveActionLinks, liveUpdateCustomer, liveUpdateRetailer, liveCreateSocialPost, liveCreateTask, liveCustomer, liveCustomers, liveDecideApproval,
-  liveCreateOrder, liveMoveDeal, liveSalesReport, liveOrder, liveOrders, liveProduct, liveProducts, liveSocialPosts, liveSubmitContentApproval, liveSubmitSocialPost, liveUpdateOrderStatus, liveUpdateProduct, liveDeleteProduct, liveUpdateSocialPost, liveUpdateTask,
+  liveCreateOrder, liveMoveDeal, liveSalesReport, liveOrder, liveOrders, liveProduct, liveProducts, liveSocialPosts, liveSubmitContentApproval, liveSubmitSocialPost, liveUpdateOrderStatus, liveUpdateProduct, liveDeleteProduct, liveUpdateSocialPost, liveUpdateTask, liveAssignableMembers, liveSetLeadOwner, liveRecordHistory,
 } from "./live";
 import type { WriteOptions } from "./live";
+import type { OrgMember } from "./assignment";
 import { createStageFollowUp, leadStageOf } from "./b2b-followups";
 import { leadSource, pendingFollowUps } from "./b2b-lead-view";
 import type { ActivityInput } from "@/lib/b2b-activities";
@@ -32,7 +33,7 @@ import { getAmazonSummary } from "./amazon-summary";
 import { amazonHeadline, type AmazonSummary } from "@/lib/amazon/summary";
 import { getB2cEnquirySummary } from "./b2c-summary";
 import { getOverdueTaskCount } from "./task-signals";
-import { b2cRecommendations, mergeRecommendations, operationalRecommendations } from "@/lib/orchestrator-recs";
+import { b2cRecommendations, duplicateLeadRecommendations, escalationRecommendations, mergeRecommendations, missingInformationRecommendations, operationalRecommendations } from "@/lib/orchestrator-recs";
 import { b2cReportSection, liveKpis, operationsReportSection, type OverviewInput } from "@/lib/live-overview";
 import { isHotLead, isPendingTask } from "@/lib/task-rules";
 import { isOverdue } from "@/lib/overdue";
@@ -112,6 +113,11 @@ export async function getProduct(id: string): Promise<Product | null> { await ti
 export async function getContent() { await tick(); return sampleOr([], () => m.contentItems); }
 export async function getBrandRules() { await tick(); return sampleOr([], () => m.brandRules); }
 export async function getNotifications() { await tick(); return sampleOr([], () => m.notifications); }
+/** One customer's own history (live organisations). The demo's sample feed is not tied to a customer, so the demo returns all of it, as before. */
+export async function getCustomerActivity(id: string): Promise<Activity[]> {
+  return (await isLiveOrg()) ? liveRecordHistory("customer", id) : (await readStore()).activity;
+}
+
 export async function getActivities(): Promise<Activity[]> { await tick(); return (await readStore()).activity; }
 
 /** Records what an agent or a person did, newest first, so every agent shows up in one shared history. */
@@ -136,7 +142,7 @@ export async function createTask(input: Pick<Task, "title" | "due" | "priority" 
   if (!r.ok) return demoStateProblem(r);
   return r.task!;
 }
-export async function updateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">>): Promise<Task | null> {
+export async function updateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">> & { assigneeId?: string | null }): Promise<Task | null> {
   if (await isLiveOrg()) return liveUpdateTask(id, patch);
   if (patch.status === undefined && patch.due === undefined && patch.assignee === undefined) return (await readStore()).tasks.find((x) => x.id === id) ?? null;
   const op: DemoOp = { k: "tu", n: newOpId(), at: nowIso(), id, ...(patch.status !== undefined ? { st: patch.status } : {}), ...(patch.due !== undefined ? { du: patch.due } : {}), ...(patch.assignee !== undefined ? { as: patch.assignee } : {}) };
@@ -144,6 +150,12 @@ export async function updateTask(id: string, patch: Partial<Pick<Task, "status" 
   if (!r.ok) return r.reason === "not_found" ? null : demoStateProblem(r as Extract<CommitResult, { reason: "demo_full" | "invalid" | "demo_unavailable" }>);
   return r.task ?? null;
 }
+
+/** Sets or clears a lead's owner (live organisations only). null when the lead is not found or in demo mode. */
+export async function setLeadOwner(leadId: string, ownerId: string | null): Promise<{ id: string; owner: string } | null> { return (await isLiveOrg()) ? liveSetLeadOwner(leadId, ownerId) : null; }
+
+/** The people the signed-in user may assign work to. Empty in the demo, which has its own name picker. */
+export async function getAssignableMembers(): Promise<OrgMember[]> { return (await isLiveOrg()) ? liveAssignableMembers() : []; }
 
 export async function getApprovals(): Promise<Approval[]> { await tick(); return (await readStore()).approvals; }
 export async function getAuditLog(): Promise<AuditEntry[]> { return (await readStore()).audit; }
@@ -479,7 +491,7 @@ export async function addDiscoveredRetailer(id: string): Promise<AddLeadResult> 
  *  The brief and the suggestion list both build them here, so "Create task" can always find what the brief showed. */
 function liveRecommendations(s: Store, enquiries: B2cEnquirySummary | null, awaitingHandoff: number | null, overdueTasks: number | null): Suggestion[] {
   const base = buildSuggestions({ tasks: s.tasks, deals: s.deals, retailers: s.retailers, approvals: s.approvals, amazon: [] });
-  const extra = [...b2cRecommendations(enquiries), ...operationalRecommendations({ awaitingHandoff, overdueTasks })];
+  const extra = [...b2cRecommendations(enquiries), ...escalationRecommendations(s.tasks), ...operationalRecommendations({ awaitingHandoff, overdueTasks }), ...duplicateLeadRecommendations(s.retailers), ...missingInformationRecommendations(s.retailers)];
   return mergeRecommendations(base, extra, new Set(s.tasks.filter(isPendingTask).map((t) => t.title)));
 }
 

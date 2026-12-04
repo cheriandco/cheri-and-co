@@ -59,7 +59,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     if (status !== undefined && status !== "open" && status !== "done" && status !== "postponed")
       return NextResponse.json({ error: "Invalid status" }, { status: 400 });
     try {
-      const task = await s.updateTask(id, { status, due: str(body.due, 60) ?? undefined, assignee: str(body.assignee, 60) ?? undefined });
+      if ("assigneeId" in body && body.assigneeId !== null && typeof body.assigneeId !== "string") return NextResponse.json({ error: "Invalid assignee" }, { status: 400 });
+      const assigneeId = "assigneeId" in body ? (body.assigneeId as string | null) : undefined;
+      const task = await s.updateTask(id, { status, due: str(body.due, 60) ?? undefined, assignee: str(body.assignee, 60) ?? undefined, ...(assigneeId !== undefined ? { assigneeId } : {}) });
       return task ? NextResponse.json(task) : NextResponse.json({ error: "Not found" }, { status: 404 });
     } catch (e) { return errorResponse(e); }
   }

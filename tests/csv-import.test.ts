@@ -1,7 +1,7 @@
 /** M2: the CSV reader and the import checker. Pure functions, no database. */
 import { describe, expect, it } from "vitest";
 import { CsvError, parseCsv, toCsv } from "@/lib/csv";
-import { analyseImport, EMPTY_CONTEXT, IMPORT_COLUMNS, IMPORT_RESOURCES, MAX_IMPORT_ROWS, templateCsv, type ImportContext } from "@/lib/import";
+import { analyseImport, EMPTY_CONTEXT, existingKeys, findExistingDuplicate, IMPORT_COLUMNS, IMPORT_RESOURCES, MAX_IMPORT_ROWS, summariseImport, templateCsv, type ImportContext, type ImportReport } from "@/lib/import";
 import { LEAD_SOURCES, parseLeadSource, parseLostReason } from "@/lib/validate";
 
 describe("parseCsv", () => {
@@ -184,5 +184,41 @@ describe("orders", () => {
   it("flags an order that repeats an existing one (same buyer, channel, total and day) or an earlier row; rows with no date are never called duplicates", () => {
     const csv = `${H}instagram,1499,,2026-11-01,meera@example.com,,\ninstagram,1499,,2026-11-02,meera@example.com,,\ninstagram,1499,,2026-11-02,meera@example.com,,\ninstagram,20,,,,,\ninstagram,20,,,,,\n`;
     expect(status(csv, "orders", ctx)).toEqual(["duplicate", "valid", "duplicate", "valid", "valid"]);
+  });
+});
+
+describe("duplicate lookup used while saving", () => {
+  const ctx: ImportContext = { ...EMPTY_CONTEXT, customers: [{ id: "c1", name: "Meera", email: "Meera@Example.com", phone: "", instagram: "", city: "" }], tasks: [{ title: "Call Asha" }] };
+  it("finds a record that appeared after the file was checked, with the same keys the check uses", () => {
+    const a = analyseImport("customers", "name,email\nNew Person,meera@example.com\nOther,other@example.com\n", EMPTY_CONTEXT); // checked before Meera existed
+    expect(a.report.counts.valid).toBe(2);
+    const taken = existingKeys("customers", ctx); // read again later
+    expect(a.valid.map((r) => findExistingDuplicate(r.parsed, taken))).toEqual(["an existing customer", null]);
+  });
+  it("tasks match on an open task's title; an order with no date is never a duplicate", () => {
+    const t = analyseImport("tasks", "title\ncall asha\n", EMPTY_CONTEXT);
+    expect(findExistingDuplicate(t.valid[0].parsed, existingKeys("tasks", ctx))).toBe("an open task");
+    const o = analyseImport("orders", "channel,total\ninstagram,10\n", EMPTY_CONTEXT);
+    expect(findExistingDuplicate(o.valid[0].parsed, existingKeys("orders", ctx))).toBeNull();
+  });
+});
+
+describe("summariseImport", () => {
+  const report = (c: Partial<ImportReport["counts"]>): ImportReport => ({ resource: "customers", headerErrors: [], warnings: [], rows: [], counts: { total: 0, valid: 0, invalid: 0, duplicate: 0, ...c } });
+  const none = { failed: [], skipped: [], notAttempted: [], stoppedReason: null };
+  it("counts duplicates found at save time together with those found in the check, and says so in one sentence", () => {
+    const s = summariseImport(report({ total: 6, valid: 4, invalid: 1, duplicate: 1 }), { ...none, created: 3, skipped: [{ line: 4, label: "x", reason: "r" }] });
+    expect(s).toMatchObject({ total: 6, created: 3, duplicates: 2, invalid: 1, failed: 0, notAttempted: 0, status: "complete" });
+    expect(s.message).toBe("Imported 3 of 6 rows. 2 duplicates skipped, 1 row with problems skipped.");
+  });
+  it("is partial, names what was not saved and how to finish, when rows failed or were not tried", () => {
+    const s = summariseImport(report({ total: 5, valid: 5 }), { created: 1, failed: [{ line: 3, label: "b", error: "e" }], skipped: [], notAttempted: [{ line: 4, label: "c" }, { line: 5, label: "d" }], stoppedReason: "Stopped." });
+    expect(s).toMatchObject({ created: 1, failed: 1, notAttempted: 2, status: "partial", stoppedReason: "Stopped." });
+    expect(s.message).toMatch(/1 row could not be saved, 2 rows not tried/);
+    expect(s.message).toMatch(/Stopped\./);
+    expect(s.message).toMatch(/skipped as duplicates/);
+  });
+  it("is nothing_saved, never complete, when no row was created", () => {
+    expect(summariseImport(report({ total: 2, invalid: 2 }), { ...none, created: 0 }).status).toBe("nothing_saved");
   });
 });

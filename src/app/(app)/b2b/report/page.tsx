@@ -109,10 +109,10 @@ export default async function B2BReportPage({ searchParams }: { searchParams: Pr
         <div className="grid two">
           <DashboardCard><SectionHeader title="By stage" /><Bars rows={STAGE_ORDER.map((s) => ({ label: cap(s), value: p.by_stage[s] }))} /></DashboardCard>
           <DashboardCard>
-            <SectionHeader title="By temperature" />
+            <SectionHeader title="By temperature (open leads)" />
             <Bars rows={TEMPS.filter((t) => t.id !== "other" || p.by_temperature.other > 0).map((t) => ({ label: t.label, value: p.by_temperature[t.id] }))} />
             <p className="muted" style={{ margin: "10px 0 0", fontSize: 12.5 }}>
-              {p.by_temperature.unscored} lead{p.by_temperature.unscored === 1 ? " has" : "s have"} no saved score. They are shown separately as “Not scored” and are never counted as cold.
+              {p.by_temperature.unscored} lead{p.by_temperature.unscored === 1 ? " has" : "s have"} no saved score. They are shown separately as “Not scored” and are never counted as cold. Only open leads are counted here: won and lost leads are left out.
             </p>
           </DashboardCard>
         </div>

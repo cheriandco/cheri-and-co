@@ -1,7 +1,7 @@
 /** B2B sales report (B-6): the pure rules (rates and their denominators, the date window), then the service and HTTP API against a fake client whose rpc stands in
  *  for the database function. The function's own SQL is proven against known data in b2b-report-db.test.ts. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { describeWindow, funnelSteps, hasAnyData, parseDay, rate, rateText, readWindow, sourceConversion, sparse, winRate, wonShareOfCohort, type SalesReport, type SourceGroup } from "@/lib/b2b-report";
+import { activeHotCount, taskWorkload, describeWindow, funnelSteps, hasAnyData, parseDay, rate, rateText, readWindow, sourceConversion, sparse, winRate, wonShareOfCohort, type SalesReport, type SourceGroup } from "@/lib/b2b-report";
 
 const NOW = new Date("2026-11-18T15:30:00Z");
 
@@ -179,5 +179,40 @@ describe("B-6 sales report: service and API", () => {
     const body = await (await get()).json();
     expect(body.report.sources[0].source).toBeNull();          // NULL stays NULL through the API
     expect(hasAnyData(body.report)).toBe(true);
+  });
+});
+
+describe("the agreed definitions as pure rules (the SQL is corrected separately, by an approved migration)", () => {
+  const now = new Date("2026-11-18T15:30:00Z");
+  it("overdue is a UTC DATE before today: due earlier today is NOT overdue, yesterday at any hour is, no date never is", () => {
+    const w = taskWorkload([
+      { dueAt: "2026-11-18T00:00:00Z" },   // earlier today: an instant comparison (the SQL today) calls this overdue; the application rule does not
+      { dueAt: "2026-11-18T23:59:00Z" },   // later today
+      { dueAt: "2026-11-17T23:59:00Z" },   // yesterday, late: overdue
+      { dueAt: "2026-11-15T12:00:00Z" },   // three days ago
+      { dueAt: null },
+    ], now);
+    expect(w).toEqual({ pending: 5, overdue: 2, noDueDate: 1, dueNext7Days: 2, oldestOverdueDays: 3 });
+  });
+  it("the same task is overdue or not by its date only, never by the time of day it was created for", () => {
+    for (const t of ["T00:00:00Z", "T12:00:00Z", "T17:00:00Z", "T23:59:59Z"]) {
+      expect(taskWorkload([{ dueAt: `2026-11-17${t}` }], now).overdue, t).toBe(1);
+      expect(taskWorkload([{ dueAt: `2026-11-18${t}` }], now).overdue, t).toBe(0);
+    }
+  });
+  it("nothing pending gives zeroes and no oldest day, not 0", () => {
+    expect(taskWorkload([], now)).toEqual({ pending: 0, overdue: 0, noDueDate: 0, dueNext7Days: 0, oldestOverdueDays: null });
+  });
+  it("an active hot lead is scored, HOT, and not won or lost; an unscored lead is never hot", () => {
+    const leads = [
+      { stage: "negotiation" as const, temperature: "HOT", score: 90 },
+      { stage: "won" as const, temperature: "HOT", score: 95 },
+      { stage: "lost" as const, temperature: "HOT", score: 88 },
+      { stage: "new" as const, temperature: "HOT", score: null },
+      { stage: "interested" as const, temperature: "WARM", score: 60 },
+      { stage: "contacted" as const, temperature: "HOT", score: 81 },
+    ];
+    expect(activeHotCount(leads)).toBe(2);
+    expect(activeHotCount([])).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-/** Service-role client. It BYPASSES Row Level Security, so it is server-only and nothing imports it today.
+/** Service-role client. It BYPASSES Row Level Security, so it is server-only. Its one use today is recording an automatic B2C reply (record_auto_reply, service-role only).
  *  Use it only for work that no signed-in user may do for themselves (for example inviting a user), after the
  *  caller's permission has been checked with `requireAccess`, and always pass the organisation id from the
  *  verified session, never from the request. */

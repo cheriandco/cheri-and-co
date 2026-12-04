@@ -141,15 +141,17 @@ export function ApprovalQueue({ initial, compact }: { initial: Approval[]; compa
 
 const ASSIGNEES = ["Anika", "Dev", "Meera"];
 
-/** `live`: a real organisation's tasks. Assignees are not stored yet, so the demo's name picker is replaced by plain text rather than offering a change that would not be saved. */
-export function TaskList({ initial, live = false }: { initial: Task[]; live?: boolean }) {
+/** `live`: a real organisation's tasks. The demo's name picker is replaced by a picker of real members when `members` is given (what the signed-in person may assign to, decided
+ *  on the server: an owner or admin sees everyone, anyone else sees only themselves), and by plain text otherwise. */
+export function TaskList({ initial, live = false, members = [] }: { initial: Task[]; live?: boolean; members?: { id: string; name: string; isSelf: boolean }[] }) {
   const [tasks, setTasks] = useState(initial);
   const toast = useToast();
 
-  async function update(id: string, patch: Partial<Task>, msg: string) {
+  /** `shown` is what the screen changes to; `body` is what the server receives (they differ when the screen shows a name and the server needs an id). */
+  async function update(id: string, patch: Partial<Task>, msg: string, body: Record<string, unknown> = patch) {
     const prev = tasks;
     setTasks((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-    const ok = await send(`/api/tasks/${id}`, "PATCH", patch);
+    const ok = await send(`/api/tasks/${id}`, "PATCH", body);
     if (!ok) { setTasks(prev); toast.show("Couldn’t update the task."); } else toast.show(msg);
   }
 
@@ -167,7 +169,13 @@ export function TaskList({ initial, live = false }: { initial: Task[]; live?: bo
                 <td data-label="Due">{t.due}{isPendingTask(t) && isOverdue(t.dueAt) && <> <span className="badge danger" data-testid="task-overdue">Overdue</span></>}</td>
                 <td data-label="Priority"><StatusBadge status={t.priority} /></td>
                 <td data-label="Assignee">
-                  {live ? t.assignee : (
+                  {live && members.length > 0 ? (
+                    <select aria-label={`Assign “${t.title}”`} value={members.find((m) => m.name === t.assignee)?.id ?? ""} style={{ font: "inherit", border: 0, background: "transparent" }}
+                      onChange={(e) => { const m = members.find((x) => x.id === e.target.value); update(t.id, { assignee: m?.name ?? "Unassigned" }, m ? `Assigned to ${m.isSelf ? "you" : m.name}` : "Unassigned", { assigneeId: m ? m.id : null }); }}>
+                      <option value="">Unassigned</option>
+                      {members.map((m) => <option key={m.id} value={m.id}>{m.isSelf ? `${m.name} (you)` : m.name}</option>)}
+                    </select>
+                  ) : live ? t.assignee : (
                     <select aria-label={`Reassign “${t.title}”`} value={t.assignee} onChange={(e) => update(t.id, { assignee: e.target.value }, `Reassigned to ${e.target.value}`)} style={{ font: "inherit", border: 0, background: "transparent" }}>
                       {ASSIGNEES.map((a) => <option key={a}>{a}</option>)}
                     </select>

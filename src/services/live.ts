@@ -2,6 +2,7 @@
  *  every call. The organisation always comes from the verified session (`orgId`), never from a request. Used only for
  *  organisations that are not flagged is_demo. This covers tasks, approvals, the audit log, agent activity, customers, retailers and leads. */
 import { customerIdentityConflict } from "./customer-conflict";
+import { assignableMembers, resolveAssignee, type OrgMember } from "./assignment";
 import { cache } from "react";
 import { AuthError, ConflictError } from "@/lib/auth/access";
 import { getAuthUser } from "@/lib/auth/session";
@@ -111,11 +112,24 @@ export function openFollowUpConflict(dbMessage: string): string {
   return "Another open follow-up already exists for this item";
 }
 
-export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">>): Promise<Task | null> {
-  // The table stores a person's id, and the app has no way to pick a person yet, so say so instead of pretending the change was saved.
-  if (patch.assignee !== undefined) throw new ConflictError("Assigning tasks to people is not available yet");
-  const { supabase, orgId } = await ctx();
+/** Who the signed-in user may assign work to (see ./assignment). */
+export async function liveAssignableMembers(): Promise<OrgMember[]> {
+  const { supabase, orgId, actor } = await ctxWithActor();
+  return assignableMembers(supabase, orgId, actor);
+}
+
+async function ctxWithActor() {
+  const c = await ctx();
+  const u = await getAuthUser();
+  return { ...c, actor: { id: c.userId, name: u?.name ?? "You", role: u?.role ?? null } };
+}
+
+export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "status" | "due" | "assignee">> & { assigneeId?: string | null }): Promise<Task | null> {
+  // A free-text name is never stored: the table keeps a person's id. Assign with `assigneeId` (a member, yourself, or null to unassign).
+  if (patch.assignee !== undefined) throw new ConflictError("Choose a person from the list to assign a task");
+  const { supabase, orgId, actor } = await ctxWithActor();
   const change: Record<string, unknown> = {};
+  if (patch.assigneeId !== undefined) change.assignee_id = await resolveAssignee(supabase, orgId, actor, patch.assigneeId);
   if (patch.status) change.status = patch.status;
   if (patch.due === POSTPONE_LABEL) {
     // "Postpone" means one day later than the current due date (or tomorrow when there is none), not "no due date".
@@ -134,7 +148,9 @@ export async function liveUpdateTask(id: string, patch: Partial<Pick<Task, "stat
   const row = ((data ?? []) as TaskRow[])[0];
   // A change made on the Tasks page leaves the same trail as one made on the owning agent's own screen.
   if (row && (patch.status || patch.due !== undefined)) await recordTaskChange(row, { status: patch.status, dueDate: patch.due !== undefined && row.due_at ? row.due_at.slice(0, 10) : undefined });
-  return row ? toTask(row, new Map()) : null;
+  const shown = row ? await names(supabase, [row.assignee_id]) : new Map<string, string>();
+  if (row && patch.assigneeId !== undefined) await liveLog({ agent: "crm", action: `${row.assignee_id ? `Assigned the task “${row.title}” to ${shown.get(row.assignee_id) ?? "a team member"}` : `Unassigned the task “${row.title}”`}` });
+  return row ? toTask(row, shown) : null;
 }
 
 export async function liveApprovals(): Promise<Approval[]> {
@@ -198,6 +214,18 @@ export async function liveActivity(): Promise<Activity[]> {
   return rows.map((r) => toActivity(r, n));
 }
 
+/** The history of one customer or retailer: the lines written about that record (agent_activity with its ref), newest first. Never another record's lines, and never another organisation's. */
+export async function liveRecordHistory(type: "customer" | "retailer", id: string): Promise<Activity[]> {
+  if (!UUID.test(id)) return [];
+  const { supabase, orgId } = await ctx();
+  const { data, error } = await supabase.from("agent_activity").select("id, agent, action, ref_id, actor_id, created_at")
+    .eq("org_id", orgId).eq("ref_type", type).eq("ref_id", id).order("created_at", { ascending: false }).limit(50);
+  if (error) fail(error);
+  const rows = (data ?? []) as ActivityRow[];
+  const n = await names(supabase, rows.map((r) => r.actor_id));
+  return rows.map((r) => toActivity(r, n));
+}
+
 /** Append-only history. A failure to log never undoes the action that was already saved. */
 /** One line in an enquiry's history (agent_activity with ref_type "enquiry"). Best effort: history must never fail the action it describes.
  *  The B2C routes and the Tasks page both write through this, so an enquiry's history reads the same wherever the person clicked. */
@@ -223,10 +251,12 @@ async function recordTaskChange(row: TaskRow, change: { status?: "open" | "done"
   } catch { /* history is best effort */ }
 }
 
-export async function liveLog(entry: { agent?: AgentKey; action: string }): Promise<void> {
+/** `ref` ties the line to the record it is about (a customer or a retailer), so that record's own screen can show its own history. Only a real record id is stored. */
+export async function liveLog(entry: { agent?: AgentKey; action: string; ref?: { type: "customer" | "retailer"; id: string | null | undefined } }): Promise<void> {
   try {
     const { supabase, orgId, userId } = await ctx();
-    await supabase.from("agent_activity").insert({ org_id: orgId, agent: entry.agent ?? null, action: entry.action.slice(0, 500), actor_id: userId });
+    const ref = entry.ref && entry.ref.id && UUID.test(entry.ref.id) ? { ref_type: entry.ref.type, ref_id: entry.ref.id } : {};
+    await supabase.from("agent_activity").insert({ org_id: orgId, agent: entry.agent ?? null, action: entry.action.slice(0, 500), actor_id: userId, ...ref });
   } catch { /* history is best effort */ }
 }
 
@@ -285,7 +315,7 @@ export async function liveCreateCustomer(input: CustomerInput, opts: WriteOption
   const clash = customerIdentityConflict(error); // the database's identity trigger is the last word, whatever the check above saw
   if (clash) throw clash;
   if (error) fail(error);
-  if (!opts.quiet) await liveLog({ agent: "crm", action: `Added customer: ${input.name}` });
+  if (!opts.quiet) await liveLog({ agent: "crm", action: `Added customer: ${input.name}`, ref: { type: "customer", id: (data as { id?: string } | null)?.id } });
   return toCustomer(data as CustomerRow, 0);
 }
 
@@ -305,7 +335,7 @@ export async function liveUpdateCustomer(id: string, input: CustomerInput, opts:
   if (error) fail(error);
   const row = ((data ?? []) as CustomerRow[])[0];
   if (!row) return null;
-  await liveLog({ agent: "crm", action: `Updated customer: ${input.name}` });
+  await liveLog({ agent: "crm", action: `Updated customer: ${input.name}`, ref: { type: "customer", id } });
   const counts = await purchaseCounts(supabase, orgId);
   return toCustomer(row, counts.get(id) ?? 0);
 }
@@ -369,7 +399,7 @@ export async function liveCreateRetailer(input: RetailerInput, opts: WriteOption
     retailer = out.retailer; lead = out.lead;
   }
   lead = await rescoreLead(supabase, orgId, retailer, lead);
-  if (!opts.quiet) await liveLog({ agent: "b2b", action: `Added retailer: ${input.business}` });
+  if (!opts.quiet) await liveLog({ agent: "b2b", action: `Added retailer: ${input.business}`, ref: { type: "retailer", id: retailer.id } });
   return toRetailer(retailer, lead);
 }
 
@@ -383,7 +413,7 @@ export async function liveUpdateRetailer(id: string, input: RetailerInput): Prom
   if (!row) return null;
   const leads = await supabase.from("leads").select(LEAD_COLS).eq("org_id", orgId).eq("retailer_id", id).order("last_activity_at", { ascending: false }).limit(1);
   const lead = await rescoreLead(supabase, orgId, row, leads.error ? undefined : ((leads.data ?? []) as LeadRow[])[0]);
-  await liveLog({ agent: "b2b", action: `Updated retailer: ${input.business}` });
+  await liveLog({ agent: "b2b", action: `Updated retailer: ${input.business}`, ref: { type: "retailer", id } });
   return toRetailer(row, lead);
 }
 
@@ -402,7 +432,7 @@ export async function liveMoveDeal(id: string, stage: PipelineStage, opts: { los
   const { data: rt } = await supabase.from("retailers").select(RETAILER_COLS).eq("org_id", orgId).eq("id", lead.retailer_id).maybeSingle();
   if (!rt) return null;
   const n = await names(supabase, [lead.owner_id]);
-  await liveLog({ agent: "crm", action: `Moved ${(rt as RetailerRow).business} to ${stage}` });
+  await liveLog({ agent: "crm", action: `Moved ${(rt as RetailerRow).business} to ${stage}`, ref: { type: "retailer", id: lead.retailer_id } });
   return toDeal(lead, rt as RetailerRow, n);
 }
 
@@ -772,7 +802,7 @@ export async function liveCreateOrder(input: OrderInput, opts: WriteOptions = {}
     if (isForeignKey(error)) throw new ConflictError("Unknown customer or retailer");
     fail(error);
   }
-  if (!opts.quiet) await liveLog({ action: `Recorded a ${input.channel} order` });
+  if (!opts.quiet) await liveLog({ action: `Recorded a ${input.channel} order`, ref: { type: "customer", id: input.customerId } });
   return toOrder(data as OrderRow);
 }
 
@@ -783,7 +813,7 @@ export async function liveUpdateOrderStatus(id: string, status: OrderStatus): Pr
   if (error) fail(error);
   const row = ((data ?? []) as OrderRow[])[0];
   if (!row) return null;
-  await liveLog({ action: `Marked an order ${status}` });
+  await liveLog({ action: `Marked an order ${status}`, ref: { type: "customer", id: row.customer_id } });
   return toOrder(row);
 }
 
@@ -795,4 +825,19 @@ export async function liveSalesReport(now = new Date()): Promise<ReportSection> 
   const rows = await allRows<{ total: number | string; ordered_at: string }>((from, to) => supabase.from("orders").select("total, ordered_at").eq("org_id", orgId)
     .eq("status", REVENUE_STATUS).gte("ordered_at", since).order("id").range(from, to));
   return salesReport(rows, now);
+}
+
+/** Sets or clears the owner of a lead (a member, yourself, or null). Returns the lead's id and the owner's display name, or null when the lead is not in this organisation. */
+export async function liveSetLeadOwner(leadId: string, ownerId: string | null): Promise<{ id: string; owner: string } | null> {
+  if (!UUID.test(leadId)) return null;
+  const { supabase, orgId, actor } = await ctxWithActor();
+  const owner = await resolveAssignee(supabase, orgId, actor, ownerId);
+  const { data, error } = await supabase.from("leads").update({ owner_id: owner }).eq("org_id", orgId).eq("id", leadId).select("id, owner_id, retailer_id");
+  if (error) fail(error);
+  const row = ((data ?? []) as { id: string; owner_id: string | null; retailer_id: string }[])[0];
+  if (!row) return null;
+  const shown = await names(supabase, [row.owner_id]);
+  const name = (row.owner_id && shown.get(row.owner_id)) || (row.owner_id === actor.id ? actor.name : row.owner_id ? "a team member" : "Unassigned");
+  await liveLog({ agent: "b2b", action: row.owner_id ? `Assigned a lead to ${name}` : "Removed the owner of a lead", ref: { type: "retailer", id: row.retailer_id } });
+  return { id: row.id, owner: name };
 }

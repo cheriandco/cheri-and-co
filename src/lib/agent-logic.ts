@@ -2,7 +2,7 @@
  *  Everything here produces SAMPLE suggestions that a human must approve before anything would happen. */
 import type { DiscoveryCandidate } from "@/mocks/agent-samples";
 import type { AgentKey, AmazonRow, Approval, Conversation, Deal, PipelineStage, Retailer, Task, Temperature } from "@/types";
-import { isHotLead, isPendingTask } from "@/lib/task-rules";
+import { isHotLead, isOpenLead, isPendingTask } from "@/lib/task-rules";
 
 export const SAMPLE_BADGE = "SAMPLE · simulated";
 
@@ -130,7 +130,23 @@ export function pricePosition(ourPrice: number, low: number, high: number): { pc
 /** `evidence` (live recommendations only) names the actual count a recommendation is based on, so a reader can tell the measured fact from the suggestion. */
 export interface Suggestion { key: string; agent: AgentKey; title: string; reason: string; href: string; priority: "high" | "medium" | "low"; due: string; evidence?: string }
 
-export function buildSuggestions(input: { tasks: Task[]; deals: Deal[]; retailers: Retailer[]; approvals: Approval[]; amazon: AmazonRow[] }): Suggestion[] {
+/** An open lead with no recorded activity for this many whole days is "stalled". */
+export const STALLED_AFTER_DAYS = 14;
+
+/** Open leads whose last recorded activity is at least STALLED_AFTER_DAYS ago, oldest first. A lead with no activity date (sample data) is never called stalled. */
+export function stalledLeads(retailers: readonly Retailer[], now: Date = new Date()): { retailer: Retailer; days: number }[] {
+  const out: { retailer: Retailer; days: number }[] = [];
+  for (const r of retailers) {
+    if (!isOpenLead(r) || !r.lastActivityAt) continue;
+    const t = Date.parse(r.lastActivityAt);
+    if (Number.isNaN(t)) continue;
+    const days = Math.floor((now.getTime() - t) / 86_400_000);
+    if (days >= STALLED_AFTER_DAYS) out.push({ retailer: r, days });
+  }
+  return out.sort((a, b) => b.days - a.days);
+}
+
+export function buildSuggestions(input: { tasks: Task[]; deals: Deal[]; retailers: Retailer[]; approvals: Approval[]; amazon: AmazonRow[] }, now: Date = new Date()): Suggestion[] {
   const out: Suggestion[] = [];
   const pendingTasks = input.tasks.filter(isPendingTask);
   const openTasks = new Set(pendingTasks.map((t) => t.title));
@@ -141,6 +157,9 @@ export function buildSuggestions(input: { tasks: Task[]; deals: Deal[]; retailer
   for (const r of input.retailers.filter((x) => isHotLead(x) && !hasFollowUp.has(`/retailers/${x.id}`)).slice(0, 3)) {
     const f = followUpFor(r);
     add({ key: `b2b-${r.id}`, agent: "b2b", title: f.title, reason: `${r.business} is a hot lead (score ${r.score}). ${f.reason}`, href: `/retailers/${r.id}`, priority: "high", due: "Today" });
+  }
+  for (const { retailer: r, days } of stalledLeads(input.retailers, now).filter((x) => !hasFollowUp.has(`/retailers/${x.retailer.id}`) && !out.some((o) => o.href === `/retailers/${x.retailer.id}`)).slice(0, 3)) {
+    add({ key: `b2b-stalled-${r.id}`, agent: "b2b", title: `Re-engage ${r.business}: no activity for ${days} days`, reason: `${r.business} is still ${r.stage} but nothing has been recorded for ${days} days. Contact them or close the lead.`, href: `/retailers/${r.id}`, priority: "medium", due: "This week", evidence: `Last activity ${r.lastActivityAt!.slice(0, 10)} (${days} days ago); no open task for this lead` });
   }
   for (const d of input.deals.filter((x) => x.stage === "negotiation")) {
     add({ key: `crm-${d.id}`, agent: "crm", title: `Move ${d.business} from negotiation to a decision`, reason: "Deal in negotiation. Agree terms or set a decision date.", href: `/retailers/${d.retailerId}`, priority: "high", due: "This week" });

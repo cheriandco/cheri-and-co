@@ -63,7 +63,7 @@ const pickTasks = (d: Record<string, unknown>) => (d.tasks as TaskView[]) ?? [];
 const pickHistory = (d: Record<string, unknown>) => (d.activities as HistoryView[]) ?? [];
 
 /* ---------- the workspace ---------- */
-export function LeadWorkspace({ leadId, initialStage, canWrite, canCorrectHandoff = false }: { leadId: string; initialStage: PipelineStage; canWrite: boolean; canCorrectHandoff?: boolean }) {
+export function LeadWorkspace({ leadId, initialStage, canWrite, canCorrectHandoff = false, owner = "Unassigned", members = [] }: { leadId: string; initialStage: PipelineStage; canWrite: boolean; canCorrectHandoff?: boolean; owner?: string; members?: { id: string; name: string; isSelf: boolean }[] }) {
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
   const [stage, setStage] = useState<PipelineStage>(initialStage);
@@ -72,6 +72,7 @@ export function LeadWorkspace({ leadId, initialStage, canWrite, canCorrectHandof
   return (
     <>
       <StagePanel leadId={leadId} stage={stage} canWrite={canWrite} onMoved={(s) => { setStage(s); bump(); }} />
+      <OwnerPanel leadId={leadId} owner={owner} members={canWrite ? members : []} onChanged={bump} />
       {stage === "won" && <HandoffPanel leadId={leadId} canWrite={canWrite} canCorrect={canCorrectHandoff} />}
       <TasksPanel leadId={leadId} load={tasks} canWrite={canWrite} onChange={bump} />
       <ActivityPanel leadId={leadId} canWrite={canWrite} onRecorded={bump} />
@@ -81,6 +82,37 @@ export function LeadWorkspace({ leadId, initialStage, canWrite, canCorrectHandof
 }
 
 /* ---------- stage ---------- */
+/** The person responsible for the lead. Who can be chosen is decided on the server: an owner or admin may pick any member, anyone else only themselves or nobody. */
+function OwnerPanel({ leadId, owner, members, onChanged }: { leadId: string; owner: string; members: { id: string; name: string; isSelf: boolean }[]; onChanged: () => void }) {
+  const router = useRouter();
+  const [current, setCurrent] = useState(owner);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  async function change(id: string) {
+    setBusy(true); setNotice(null);
+    const r = await api<{ lead?: { owner: string } }>(`/api/b2b/leads/${leadId}/owner`, "PATCH", { ownerId: id || null });
+    setBusy(false);
+    if (!r.ok) { setNotice({ kind: "error", text: failureText(r) }); return; }
+    setCurrent(r.data.lead?.owner ?? "Unassigned"); setNotice({ kind: "ok", text: id ? "Owner saved." : "Owner cleared." }); onChanged(); router.refresh();
+  }
+  return (
+    <DashboardCard>
+      <SectionHeader title="Lead owner" />
+      <p style={{ margin: "0 0 8px" }}>Owner: <strong data-testid="lead-owner">{current}</strong></p>
+      {members.length > 0 ? (
+        <div className="field">
+          <label htmlFor="lead-owner-pick">Assign to</label>
+          <select id="lead-owner-pick" disabled={busy} value={members.find((m) => m.name === current)?.id ?? ""} onChange={(e) => change(e.target.value)}>
+            <option value="">Unassigned</option>
+            {members.map((m) => <option key={m.id} value={m.id}>{m.isSelf ? `${m.name} (you)` : m.name}</option>)}
+          </select>
+        </div>
+      ) : <p className="muted" style={{ margin: 0, fontSize: 13 }}>Your role can view the owner but not change it.</p>}
+      <Notice n={notice} />
+    </DashboardCard>
+  );
+}
+
 function StagePanel({ leadId, stage, canWrite, onMoved }: { leadId: string; stage: PipelineStage; canWrite: boolean; onMoved: (s: PipelineStage) => void }) {
   const router = useRouter();
   const options = STAGE_ORDER.filter((s) => s !== stage);

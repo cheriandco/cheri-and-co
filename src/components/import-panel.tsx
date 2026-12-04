@@ -2,11 +2,20 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import type { ImportReport, ImportRowReport } from "@/lib/import";
+import type { ImportFailure, ImportReport, ImportRowRef, ImportRowReport, ImportSkip, ImportSummary } from "@/lib/import";
 
-interface Outcome { report: ImportReport; created: number; failed: { line: number; label: string; error: string }[] }
+interface Outcome { report: ImportReport; created: number; failed: ImportFailure[]; skipped: ImportSkip[]; notAttempted: ImportRowRef[]; summary: ImportSummary }
 const MAX_CHARS = 500_000;
 const SHOWN = 100;
+
+/** Only for an older server reply that has no summary: counts what it did report. */
+function fallbackSummary(report: ImportReport, created: number, failed: Outcome["failed"]): ImportSummary {
+  return {
+    total: report.counts.total, created, duplicates: report.counts.duplicate, invalid: report.counts.invalid, failed: failed.length, notAttempted: 0,
+    status: created === 0 ? "nothing_saved" : failed.length ? "partial" : "complete", stoppedReason: null,
+    message: `Imported ${created} of ${report.counts.total} rows.${failed.length ? ` ${failed.length} could not be saved.` : ""}`,
+  };
+}
 
 const badge = (s: ImportRowReport["status"]) => (s === "valid" ? "Ready" : s === "duplicate" ? "Duplicate" : "Problem");
 
@@ -36,11 +45,11 @@ export function ImportPanel({ resource, noun, template, columns }: {
     setBusy(true); setError(null);
     try {
       const res = await fetch(`/api/import/${resource}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ csv: text, commit }) });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; report?: ImportReport; created?: number; failed?: Outcome["failed"] };
+      const json = (await res.json().catch(() => ({}))) as Partial<Outcome> & { error?: string };
       if (!res.ok || !json.report) {
         setError(res.status === 403 ? "You do not have permission to import." : json.error ?? "The import could not be completed. Please try again.");
       } else if (commit) {
-        setOutcome({ report: json.report, created: json.created ?? 0, failed: json.failed ?? [] });
+        setOutcome({ report: json.report, created: json.created ?? 0, failed: json.failed ?? [], skipped: json.skipped ?? [], notAttempted: json.notAttempted ?? [], summary: json.summary ?? fallbackSummary(json.report, json.created ?? 0, json.failed ?? []) });
         setReport(null); setCsv(null); setFileName("");
         if (input.current) input.current.value = "";
         router.refresh();
@@ -122,14 +131,28 @@ export function ImportPanel({ resource, noun, template, columns }: {
         {outcome && (
           <div role="status" style={{ fontSize: 14 }}>
             <p style={{ margin: "8px 0" }}>
-              <strong>Imported {outcome.created} of {outcome.report.counts.total} rows.</strong>{" "}
-              {outcome.report.counts.duplicate} duplicate{outcome.report.counts.duplicate === 1 ? "" : "s"} skipped, {outcome.report.counts.invalid} with problems skipped
-              {outcome.failed.length ? `, ${outcome.failed.length} could not be saved.` : "."}
+              <strong>{outcome.summary.message}</strong>
             </p>
             {outcome.failed.length > 0 && (
-              <ul style={{ margin: 0, paddingLeft: 18, color: "var(--danger)", fontSize: 13 }}>
-                {outcome.failed.map((f) => <li key={f.line}>Line {f.line} ({f.label}): {f.error}</li>)}
-              </ul>
+              <>
+                <p style={{ margin: "8px 0 2px", fontSize: 13 }}>Could not be saved:</p>
+                <ul style={{ margin: 0, paddingLeft: 18, color: "var(--danger)", fontSize: 13 }}>
+                  {outcome.failed.map((f) => <li key={f.line}>Line {f.line} ({f.label}): {f.error}</li>)}
+                </ul>
+              </>
+            )}
+            {outcome.skipped.length > 0 && (
+              <>
+                <p style={{ margin: "8px 0 2px", fontSize: 13 }}>Skipped because the record already exists:</p>
+                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }} className="muted">
+                  {outcome.skipped.map((f) => <li key={f.line}>Line {f.line} ({f.label}): {f.reason}</li>)}
+                </ul>
+              </>
+            )}
+            {outcome.notAttempted.length > 0 && (
+              <>
+                <p style={{ margin: "8px 0 2px", fontSize: 13 }}>Not tried (the import stopped early). Lines {outcome.notAttempted.map((r) => r.line).slice(0, 30).join(", ")}{outcome.notAttempted.length > 30 ? ` and ${outcome.notAttempted.length - 30} more` : ""}.</p>
+              </>
             )}
           </div>
         )}

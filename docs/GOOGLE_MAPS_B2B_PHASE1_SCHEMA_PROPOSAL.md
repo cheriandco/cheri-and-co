@@ -464,7 +464,7 @@ create table public.prospect_settings (
   candidate_expiry_days    smallint not null default 90 check (candidate_expiry_days between 7 and 365),
   provenance_review_months smallint not null default 12 check (provenance_review_months between 1 and 60),
   -- Signal-word lists live in CODE (versioned there). This records which code version scores new candidates.
-  scoring_version          text not null default 'rubric-2026-11-a' check (char_length(scoring_version) between 1 and 60),
+  scoring_version          text not null default 'rubric-2026-12-a' check (char_length(scoring_version) between 1 and 60),
   updated_at               timestamptz not null default now(),
   updated_by               uuid default auth.uid() references auth.users (id) on delete set null
 );

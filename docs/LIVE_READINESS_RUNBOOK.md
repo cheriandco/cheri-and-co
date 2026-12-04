@@ -155,3 +155,28 @@ just another demo and Production of the demo does not change. Do not merge to `m
 1. Test account: staging project (recommended) or the real owner account only (Step 4).
 2. Paid Vercel plan and paid Supabase production plan (free Supabase projects pause after a week of inactivity, which would be a login outage).
 3. Who manages DNS for `cheri.co.in`.
+
+## Status at 2026-12-03 (local, branch feature/client-delivery, nothing committed or deployed)
+
+**Integration readiness**
+| Integration | State |
+|---|---|
+| Instagram (Meta) | Not connected. Auto replies are SIMULATED only; the database refuses `delivery = 'delivered'`. |
+| WhatsApp | Human click-to-WhatsApp links only. No sender exists in the code (checked by `tests/security-static-guards.test.ts`). |
+| Google Places | Not connected. Discovery uses the labelled LOCAL TEST provider (invented shops). |
+| Tally | Source of truth for products, stock, orders and accounts. No integration; the CRM never states stock, payment or order confirmation. |
+| Supabase (hosted) | Migrations 20261114 onward are NOT applied: 20261121 (customer identity), 20261122 (report definitions), 20261123 (auto replies), 20261124 (prospect reviews) in particular. |
+
+**Local-only tested:** every migration above runs in PGlite (`tests/*-db.test.ts`) with the auth stub; rollbacks are tested.
+
+**Before client UAT**
+1. Review and apply the pending migrations to a hosted DEV project first, in filename order, then re-run the RLS checks in `docs/rls_live_check.sql`.
+2. Client supplies approved FAQs (none exist) and confirms the scoring word lists (e.g. "jewellers" counts as precious-metal-led).
+3. Decide on Google Places (billing, key) and Meta app review; neither is started.
+4. Browser sign-in against hosted Supabase was not exercised (AUTH_MODE=required needs the owner's credentials); the demo (`AUTH_MODE=demo`) was swept: all routes 200, mobile layout has no horizontal overflow.
+
+**Known limitations:** only the first reply on an Instagram enquiry can be automatic; no review-history browser; no staff membership management; no duplicate merge; Hinglish support is limited; not-found detail pages return HTTP 200 with a "not found" view.
+
+**Local run:** `cd D:\cheri-and-co; $env:AUTH_MODE='demo'; npm run dev -- --port 4401` (demo data, no credentials). Stop it afterwards; Next writes an untracked `AGENTS.md` while running, delete it.
+
+**Update 2026-12-04:** `record_auto_reply()` is now service-role only (see docs/B2C_AUTO_REPLY.md) and the Instagram simulator is refused in production, accepts only fake `.test` handles and marks every record it creates. Server needs `SUPABASE_SERVICE_ROLE_KEY` to store simulated auto replies.

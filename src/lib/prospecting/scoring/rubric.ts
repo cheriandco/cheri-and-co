@@ -14,8 +14,8 @@ import { RUBRIC_MAX, type CampaignLocation, type CriterionKey, type ScoringConfi
 export type Grade = "V" | "I" | "VI" | "H" | "U";
 
 export const RULE_CODES = [
-  "CAT_HUMAN_CONFIRMED", "CAT_TYPE_AND_NAME_SIGNAL", "CAT_TYPE_ONLY", "CAT_NAME_SIGNAL_GENERIC_STORE", "CAT_NOT_INDICATED", "CAT_NO_DATA",
-  "ASSORT_HUMAN_CONFIRMED", "ASSORT_FASHION_SIGNAL", "ASSORT_GIFT_SIGNAL", "ASSORT_UNKNOWN",
+  "CAT_HUMAN_CONFIRMED", "CAT_TYPE_AND_NAME_SIGNAL", "CAT_TYPE_ONLY", "CAT_JEWELLERY_TYPE", "CAT_PRECIOUS_METAL_LEANING", "CAT_CLOTHING_ONLY", "CAT_NAME_SIGNAL_GENERIC_STORE", "CAT_NOT_INDICATED", "CAT_NO_DATA",
+  "ASSORT_HUMAN_CONFIRMED", "ASSORT_FASHION_SIGNAL", "ASSORT_JEWELLERY_TYPE", "ASSORT_GIFT_SIGNAL", "ASSORT_UNKNOWN",
   "MODEL_RETAIL_STREET_ADDRESS", "MODEL_RETAIL_THIN_ADDRESS", "MODEL_RESELLER_HUMAN", "MODEL_NOT_INDICATED", "MODEL_NO_DATA",
   "GEO_TARGET_CITY", "GEO_TARGET_STATE", "GEO_EXPANSION_AREA", "GEO_OUTSIDE", "GEO_NO_DATA",
   "ACT_OPERATIONAL", "ACT_RATED", "ACT_WELL_RATED", "ACT_TEMP_CLOSED", "ACT_PERM_CLOSED", "ACT_NEW_VENTURE_HUMAN", "ACT_NO_DATA",
@@ -81,6 +81,12 @@ export function bandFor(total: number, cfg: ScoringConfig): ScoreResult["band"] 
   return total >= cfg.bands.high ? "high" : total >= cfg.bands.medium ? "medium" : "low";
 }
 
+/** Precious-metal-led jewellers are LOW priority for Cheri & Co. (imitation and fashion jewellery is the target), whatever else they score.
+ *  The points stay as computed; only the band is held at "low" until a person confirms the category. */
+function priorityBand(total: number, categoryCodes: readonly string[], cfg: ScoringConfig): ScoreResult["band"] {
+  return categoryCodes.includes("CAT_PRECIOUS_METAL_LEANING") ? "low" : bandFor(total, cfg);
+}
+
 /** Verified location facts from the address components. Absent components mean unknown, never "outside". */
 export function geographyFacts(place: GoogleTransient, locations: readonly CampaignLocation[], cfg: ScoringConfig = DEFAULT_SCORING_CONFIG): GeographyFacts & { cityTarget: boolean; cityExpansion: boolean; stateMatch: boolean } {
   const cities = texts(component(place, cfg.cityComponentTypes));
@@ -108,6 +114,10 @@ export function scorePlace(input: ScoreInput, cfg: ScoringConfig = DEFAULT_SCORI
   const retailType = relevantType || genericStore;
   const catSignal = hasAnyWord(name, cfg.categorySignalWords);
   const giftSignal = hasAnyWord(name, cfg.giftSignalWords);
+  const jewelleryType = anyIn(types, cfg.jewelleryTypes);
+  const clothingOnly = anyIn(types, cfg.clothingTypes) && !jewelleryType && !giftType && !types.has("cosmetics_store") && !types.has("beauty_supply_store");
+  // A jewellery business whose name points to gold, diamonds or "jewellers" and carries no fashion or accessories wording is treated as precious-metal-led.
+  const preciousLed = jewelleryType && hasAnyWord(name, cfg.preciousMetalWords) && !catSignal;
   const street = component(place, cfg.streetComponentTypes).length > 0;
   const geo = geographyFacts(place, locations, cfg);
   const phone = phoneKey(place.nationalPhoneNumber) !== undefined;
@@ -119,6 +129,9 @@ export function scorePlace(input: ScoreInput, cfg: ScoringConfig = DEFAULT_SCORI
   const category: Criterion = { points: 0, max: RUBRIC_MAX.category, grade: "U", codes: [] };
   if (human.sellsFashionCategory === true) { category.points = 30; category.grade = "H"; category.codes = ["CAT_HUMAN_CONFIRMED"]; }
   else if (relevantType && catSignal) { category.points = Math.min(24, cfg.automationCaps.category); category.grade = "VI"; category.codes = ["CAT_TYPE_AND_NAME_SIGNAL"]; }
+  else if (preciousLed) { category.points = Math.min(8, cfg.automationCaps.category); category.grade = "I"; category.codes = ["CAT_PRECIOUS_METAL_LEANING"]; }
+  else if (jewelleryType) { category.points = Math.min(24, cfg.automationCaps.category); category.grade = "I"; category.codes = ["CAT_JEWELLERY_TYPE"]; }
+  else if (clothingOnly) { category.points = Math.min(8, cfg.automationCaps.category); category.grade = "I"; category.codes = ["CAT_CLOTHING_ONLY"]; }
   else if (relevantType) { category.points = Math.min(16, cfg.automationCaps.category); category.grade = "I"; category.codes = ["CAT_TYPE_ONLY"]; }
   else if (catSignal && genericStore) { category.points = Math.min(8, cfg.automationCaps.category); category.grade = "I"; category.codes = ["CAT_NAME_SIGNAL_GENERIC_STORE"]; }
   else if (typesKnown) { category.grade = "V"; category.codes = ["CAT_NOT_INDICATED"]; }
@@ -128,6 +141,7 @@ export function scorePlace(input: ScoreInput, cfg: ScoringConfig = DEFAULT_SCORI
   const assortment: Criterion = { points: 0, max: RUBRIC_MAX.assortment, grade: "U", codes: [] };
   let base = 0;
   if (relevantType && catSignal) { base = Math.min(8, cfg.automationCaps.assortment); assortment.codes.push("ASSORT_FASHION_SIGNAL"); assortment.grade = "I"; }
+  else if (jewelleryType && !preciousLed) { base = Math.min(4, cfg.automationCaps.assortment); assortment.codes.push("ASSORT_JEWELLERY_TYPE"); assortment.grade = "I"; }
   else if ((giftType || giftSignal) && retailType) { base = Math.min(4, cfg.automationCaps.assortment); assortment.codes.push("ASSORT_GIFT_SIGNAL"); assortment.grade = "I"; }
   assortment.points = base;
   if (human.assortmentConfirmed === true) { assortment.points = Math.min(RUBRIC_MAX.assortment, base + 17); assortment.grade = "H"; assortment.codes = ["ASSORT_HUMAN_CONFIRMED"]; }
@@ -189,7 +203,7 @@ export function scorePlace(input: ScoreInput, cfg: ScoringConfig = DEFAULT_SCORI
   if (human.assortmentConfirmed !== true) flags.push("ASSORTMENT_NOT_VERIFIED");
 
   return {
-    configVersion: cfg.version, total, band: bandFor(total, cfg), criteria, flags, unknowns,
+    configVersion: cfg.version, total, band: priorityBand(total, category.codes, cfg), criteria, flags, unknowns,
     geography: { outside: geo.outside, cityKnown: geo.cityKnown, stateKnown: geo.stateKnown },
     contactFlags: { hasPhone: phone, hasWebsite: website, completeAddress, detailsFresh },
     businessStatus: place.businessStatus ?? "UNKNOWN",

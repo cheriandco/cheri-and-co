@@ -14,6 +14,7 @@ import type {
 } from "@/types/enquiry";
 import { aiRuntime } from "./content-ai";
 import { customerIdentityConflict } from "./customer-conflict";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { ctx, fail, liveLog, liveProduct, liveProducts, recordEnquiryHistory } from "./live";
 import { followUpChangeText } from "@/lib/task-rules";
 import { toApproval, type ApprovalRow } from "./live-map";
@@ -34,14 +35,14 @@ const GUARD_REFUSAL = "That change is not allowed in the reply's current state. 
 const uniqueViolation = (e: DbError | null) => !!e && e.code === "23505";
 
 const ENQUIRY_COLS = "id, customer_id, product_id, source, status, subject, created_at, last_message_at";
-const MESSAGE_COLS = "id, enquiry_id, direction, body, status, product_id, approval_id, generated_by, model, created_at";
+const MESSAGE_COLS = "id, enquiry_id, direction, body, status, product_id, approval_id, generated_by, model, created_at, auto_basis, delivery, auto_policy_version";
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 interface EnquiryRow { id: string; customer_id: string | null; product_id: string | null; source: Enquiry["source"]; status: EnquiryStatus; subject: string; created_at: string; last_message_at: string }
-interface MessageRow { id: string; enquiry_id: string; direction: EnquiryMessage["direction"]; body: string; status: MessageStatus; product_id: string | null; approval_id: string | null; generated_by: EnquiryMessage["generatedBy"]; model: string | null; created_at: string }
+interface MessageRow { id: string; enquiry_id: string; direction: EnquiryMessage["direction"]; body: string; status: MessageStatus; product_id: string | null; approval_id: string | null; generated_by: EnquiryMessage["generatedBy"]; model: string | null; created_at: string; auto_basis?: "faq" | "catalogue" | null; delivery?: "simulated" | "delivered" | null; auto_policy_version?: string | null }
 
 const toEnquiry = (r: EnquiryRow): Enquiry => ({ id: r.id, customerId: r.customer_id, productId: r.product_id, source: r.source, status: r.status, subject: r.subject, createdAt: r.created_at, lastMessageAt: r.last_message_at });
-const toMessage = (r: MessageRow): EnquiryMessage => ({ id: r.id, enquiryId: r.enquiry_id, direction: r.direction, body: r.body, status: r.status, productId: r.product_id, approvalId: r.approval_id, generatedBy: r.generated_by, model: r.model, createdAt: r.created_at });
+const toMessage = (r: MessageRow): EnquiryMessage => ({ id: r.id, enquiryId: r.enquiry_id, direction: r.direction, body: r.body, status: r.status, productId: r.product_id, approvalId: r.approval_id, generatedBy: r.generated_by, model: r.model, createdAt: r.created_at, autoBasis: r.auto_basis ?? null, delivery: r.delivery ?? null, autoPolicyVersion: r.auto_policy_version ?? null });
 
 export type B2cFailure = "not_live" | "not_found" | "customer_not_found" | "product_not_found" | "invalid_state" | "prohibited_claims" | "duplicate" | "assignee_not_member";
 export type B2cResult<T> = ({ ok: true } & T) | { ok: false; reason: B2cFailure; error: string; detail?: string[]; existingId?: string };
@@ -300,6 +301,24 @@ export async function markSentManually(enquiryId: string, messageId: string): Pr
   if (!row) return refuse("duplicate", "This reply is already recorded as sent.");
   await note(supabase, orgId, userId, enquiryId, "Recorded that the approved reply was sent by a person outside this app");
   return { ok: true, message: toMessage(row) };
+}
+
+/** Stores a routine reply the policy answered automatically. NO approval is created. Server-only: record_auto_reply() is executable by the service role alone
+ *  (migration 20261123), so a signed-in writer cannot call it to skip the policy. The caller's permission and the organisation come from the verified session
+ *  (this module's ctx()), the enquiry is re-checked against that organisation here and again inside the function, and only a simulated delivery is accepted. */
+export async function recordAutoReply(enquiryId: string, input: { body: string; basis: "faq" | "catalogue"; productId: string | null; policyVersion: string }): Promise<B2cResult<{ message: EnquiryMessage }>> {
+  if (!(await isLiveOrg())) return NOT_LIVE;
+  const { supabase, orgId, userId } = await ctx();
+  const own = await loadEnquiry(supabase, orgId, enquiryId); // runs as the signed-in user: RLS proves this enquiry is theirs
+  if (!own) return refuse("not_found", "Enquiry not found.");
+  let admin: ReturnType<typeof createSupabaseAdminClient>;
+  try { admin = createSupabaseAdminClient(); } catch { return refuse("invalid_state", "Automatic replies cannot be recorded: server-side database access is not configured."); }
+  const { data, error } = await admin.rpc("record_auto_reply", { p_org_id: orgId, p_enquiry_id: enquiryId, p_body: input.body, p_basis: input.basis, p_delivery: "simulated", p_policy_version: input.policyVersion, p_product_id: input.productId });
+  if (guarded(error)) return refuse("invalid_state", "An automatic reply cannot be recorded for this enquiry.");
+  check(error);
+  if (!data) fail({ message: "Database request failed" });
+  await note(supabase, orgId, userId, enquiryId, `Answered automatically (${input.basis === "faq" ? "approved FAQ" : "catalogue"}), simulated: not sent through Instagram`);
+  return { ok: true, message: toMessage(data as MessageRow) };
 }
 
 /* ---------- Follow-ups (rows in the existing tasks table, linked by related_ref) ---------- */

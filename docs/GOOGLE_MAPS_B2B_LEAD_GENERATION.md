@@ -142,7 +142,9 @@ Low-band candidates are kept in a "Low priority" bucket with a bulk-reject actio
 
 ### 4.4 Illustrative examples (invented businesses)
 - *"Anaya Fashion Jewellery"*: jewellery-store type, operational, in a target city, 42 ratings, phone and website listed → 24 + 8 + 15 + 10 + 10 + 10 = **77, High priority, Needs Review.** A person decides; the chip reads "assortment not verified".
-- *"Sharma Jewellers & Sons"* (gold wording, no fashion signal): 16 + 0 + 15 + 10 + 10 + 8 = **59, High band with the precious-metal flag.** A person decides.
+- *"Sharma Jewellers & Sons"* (gold wording, no fashion signal): **superseded by the 2026-12 correction (rubric-2026-12-a):** 8 + 0 + 15 + 10 + 10 + 8 = **51 points, held at the LOW band (precious-metal-led jewellers are low priority for Cheri & Co.; the points stay as computed) with the precious-metal flag.** A person decides. (The original rubric gave 16 and 59, High.)
+
+**2026-12 correction (client direction).** Imitation, fashion and jewellery-and-accessories retailers are high priority, and Google's "jewellery store" label is not a penalty. In code (`src/lib/prospecting/scoring`, same criteria, caps and bands): a jewellery-type place scores 24 for category (code `CAT_JEWELLERY_TYPE`) and 4 for assortment unless its name points to precious metal only; a precious-metal-led name (gold, diamond, hallmark, "jewellers" and similar) with no fashion or accessories wording scores 8 (`CAT_PRECIOUS_METAL_LEANING`) and 0 for assortment; a clothing store with no jewellery or accessories wording scores 8 (`CAT_CLOTHING_ONLY`); "boutique" alone is no longer a category signal. Fashion, imitation, costume, artificial, oxidised, accessories, ladies, novelty and jewellery wording still counts, and beats a gold word. Open for the client to confirm: whether "jewellers" alone should count as precious-metal-led (currently it does), and the word lists. The score still only prioritises; nothing here qualifies a lead.
 - *"City Gift Gallery"*: no phone or website, no ratings → 16 + 4 + 10 + 10 + 6 + 1 = **47, Medium.**
 - A listing marked permanently closed → **Rejected (hard fact).**
 

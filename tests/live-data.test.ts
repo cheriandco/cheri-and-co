@@ -1271,14 +1271,16 @@ describe("customer identity conflicts are one answer in every path (the database
     h.insertError = { code: "23505", message: 'duplicate key value violates unique constraint "customers_org_id_id_key"' };
     await expect(createCustomer(input)).rejects.not.toMatchObject({ message: WANT });
   });
-  it("CSV import: a row refused by the trigger is reported as failed with the shared text; a later import of another row still saves", async () => {
+  it("CSV import: a row refused by the trigger is reported as skipped (it already exists) with the shared text, not as a failure; a later import of another row still saves", async () => {
     h.tables.customers = [];
     const { runImport } = await import("@/services/import");
     const head = "name,email,phone,instagram,city,interests\n";
     h.insertError = TRIGGER;
     const refused = await runImport("customers", `${head}First,first@example.com,,,,\n`);
     expect(refused?.created).toBe(0);
-    expect(refused?.failed).toEqual([expect.objectContaining({ line: 2, error: WANT })]);
+    expect(refused?.skipped).toEqual([expect.objectContaining({ line: 2, reason: WANT })]);
+    expect(refused?.failed).toEqual([]);
+    expect(refused?.summary).toMatchObject({ created: 0, duplicates: 1, failed: 0, status: "nothing_saved" });
     h.insertError = null;
     const saved = await runImport("customers", `${head}Second,second@example.com,,,,\n`);
     expect(saved).toMatchObject({ created: 1, failed: [] });

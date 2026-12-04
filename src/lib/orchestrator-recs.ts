@@ -8,6 +8,9 @@
  *  overdue B2C follow-ups are counted once, in the B2C recommendation, and are excluded from the general overdue-tasks count. */
 import type { Suggestion } from "@/lib/agent-logic";
 import type { B2cEnquirySummary } from "@/lib/b2c-summary";
+import { phoneKey, websiteDomain } from "@/lib/prospecting/scoring";
+import { isOpenLead, isPendingTask } from "@/lib/task-rules";
+import type { Retailer, Task } from "@/types";
 
 export const MAX_RECOMMENDATIONS = 6;
 
@@ -93,4 +96,60 @@ export function mergeRecommendations(base: Suggestion[], extra: Suggestion[], op
     out.push(s);
   }
   return out.map((s, i) => ({ s, i })).sort((a, b) => PRIORITY_ORDER[a.s.priority] - PRIORITY_ORDER[b.s.priority] || a.i - b.i).map((x) => x.s).slice(0, max);
+}
+
+/* ---------- client rules: escalations, wholesale, duplicates, missing information ---------- */
+
+/** B2C escalations are follow-up tasks whose reason begins "Ayush:" (written by the routine-reply policy). Wholesale requests are the subset about wholesale. */
+export function escalationRecommendations(tasks: readonly Task[]): Suggestion[] {
+  const open = tasks.filter((t) => isPendingTask(t) && t.source === "B2C enquiry" && /Ayush:/.test(t.title));
+  const wholesale = open.filter((t) => /wholesale/i.test(t.title));
+  const other = open.filter((t) => !/wholesale/i.test(t.title));
+  const out: Suggestion[] = [];
+  if (other.length) out.push({
+    key: "b2c-escalations", agent: "b2c", priority: "high", due: "Today", href: other[0].href || "/tasks",
+    title: `Handle ${n(other.length, "customer escalation", "customer escalations")} waiting for Ayush`,
+    reason: "These messages were not answered automatically because they need a person: a complaint, refund, damaged item, payment or safety question, discount, custom order or an uncertain case.",
+    evidence: `${n(other.length, "open follow-up", "open follow-ups")} escalated from Instagram; first: ${other[0].title.replace(/^Follow up: /, "").slice(0, 90)}`,
+  });
+  if (wholesale.length) out.push({
+    key: "b2c-wholesale", agent: "b2c", priority: "medium", due: "This week", href: wholesale[0].href || "/tasks",
+    title: `Review ${n(wholesale.length, "wholesale request", "wholesale requests")}`,
+    reason: "Wholesale prices and the catalogue go only to approved buyers. Decide whether each is an approved buyer before replying.",
+    evidence: `${n(wholesale.length, "open wholesale follow-up", "open wholesale follow-ups")}`,
+  });
+  return out;
+}
+
+/** Leads in the CRM that share a phone number or a website domain. A merge needs the owner's explicit approval and is never done automatically. */
+export function duplicateLeadRecommendations(retailers: readonly Retailer[]): Suggestion[] {
+  const groups = new Map<string, Retailer[]>();
+  const add = (k: string | undefined, r: Retailer) => { if (k) groups.set(k, [...(groups.get(k) ?? []), r]); };
+  for (const r of retailers) { const p = phoneKey(r.phone), w = websiteDomain(r.website);
+    add(p ? `p:${p}` : undefined, r); add(w ? `w:${w}` : undefined, r); }
+  const dupIds = new Set<string>();
+  let first: Retailer[] | null = null;
+  for (const g of groups.values()) {
+    const ids = [...new Set(g.map((r) => r.id))];
+    if (ids.length > 1) { ids.forEach((i) => dupIds.add(i)); first ??= g; }
+  }
+  if (!dupIds.size || !first) return [];
+  return [{
+    key: "crm-duplicate-leads", agent: "crm", priority: "medium", due: "This week", href: `/retailers/${first[0].id}`,
+    title: `Check ${n(dupIds.size, "lead that may be a duplicate", "leads that may be duplicates")}`,
+    reason: "They share a phone number or website. Nothing is merged automatically: a merge needs the owner's approval.",
+    evidence: `${first.map((r) => r.business).slice(0, 3).join(" and ")} share contact details`,
+  }];
+}
+
+/** Open leads that have never been scored: the Orchestrator cannot rank them, so it says so rather than guessing. */
+export function missingInformationRecommendations(retailers: readonly Retailer[]): Suggestion[] {
+  const un = retailers.filter((r) => isOpenLead(r) && r.scoring !== undefined && !r.scoring.scored);
+  if (!un.length) return [];
+  return [{
+    key: "b2b-unscored", agent: "b2b", priority: "low", due: "This week", href: `/retailers/${un[0].id}`,
+    title: `Complete the details of ${n(un.length, "lead", "leads")} that cannot be scored`,
+    reason: "Missing details earn no points, so these leads are not ranked. Add the category, location and contact details.",
+    evidence: `${n(un.length, "open lead", "open leads")} with no score; first: ${un[0].business}`,
+  }];
 }

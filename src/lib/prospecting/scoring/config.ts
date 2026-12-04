@@ -21,8 +21,12 @@ export interface ScoringConfig {
   /** At least this many of the five other criteria must rest on V/H evidence for the evidence-quality point. */
   evidenceQualityThreshold: number;
   ratingCount: { some: number; many: number };
-  /** Words about fashion jewellery or accessories in a business name (category fit and assortment). */
+  /** Words about fashion jewellery or accessories in a business name (category fit and assortment). "boutique" is deliberately not one: a clothing boutique is not a jewellery or accessories retailer. */
   categorySignalWords: readonly string[];
+  /** Place types that are jewellery retailers. Unless the name points to precious metal only, these are on-category without needing a name word. */
+  jewelleryTypes: readonly string[];
+  /** Place types that are clothing retailers. A clothing store with no jewellery or accessories wording is a lower priority. */
+  clothingTypes: readonly string[];
   /** Gifting words; they support assortment only, never category fit. */
   giftSignalWords: readonly string[];
   relevantTypes: readonly string[];
@@ -39,18 +43,20 @@ export interface ScoringConfig {
 }
 
 export const DEFAULT_SCORING_CONFIG: ScoringConfig = Object.freeze({
-  version: "rubric-2026-11-a",
+  version: "rubric-2026-12-a",
   automationCaps: { category: 24, assortment: 8 },
   bands: { high: 55, medium: 35 },
   minCriteriaWithEvidence: 3,
   evidenceQualityThreshold: 4,
   ratingCount: { some: 1, many: 10 },
-  categorySignalWords: ["imitation", "artificial", "fashion", "fancy", "ladies", "accessories", "novelty", "boutique"],
+  categorySignalWords: ["imitation", "artificial", "fashion", "fancy", "costume", "oxidised", "oxidized", "ladies", "accessories", "accessory", "novelty", "jewellery", "jewelry", "jewels", "jewelleries"],
+  jewelleryTypes: ["jewelry_store"],
+  clothingTypes: ["clothing_store"],
   giftSignalWords: ["gift", "gifts", "gifting"],
   relevantTypes: ["jewelry_store", "clothing_store", "gift_shop", "cosmetics_store", "beauty_supply_store"],
   giftTypes: ["gift_shop"],
   genericStoreTypes: ["store", "department_store", "home_goods_store", "variety_store"],
-  preciousMetalWords: ["gold", "diamond", "diamonds", "bullion", "sona", "swarna", "hallmark", "hallmarked", "platinum"],
+  preciousMetalWords: ["gold", "diamond", "diamonds", "bullion", "sona", "swarna", "hallmark", "hallmarked", "platinum", "jewellers", "jewelers", "sarafa"],
   manufacturerWords: ["manufacturer", "manufacturers", "manufacturing", "wholesale", "wholesaler", "wholesalers", "exporter", "exporters", "factory", "distributor", "distributors"],
   repairWords: ["repair", "repairs", "repairing", "polishing", "polish"],
   onlineWords: ["online", "e commerce", "ecommerce"],

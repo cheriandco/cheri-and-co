@@ -5,8 +5,9 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 import { can } from "@/lib/auth/roles";
 import { getAuthUser } from "@/lib/auth/session";
-import { getActionLinks, getActivities, getLeadSource, getRetailer, getTasks } from "@/services";
+import { getActionLinks, getActivities, getAssignableMembers, getDeals, getLeadSource, getRetailer, getTasks } from "@/services";
 import { followUpFor, qualificationFactors } from "@/lib/agent-logic";
+import { whatsappDraftFor, whatsappLink } from "@/lib/whatsapp-link";
 import { QueueButton } from "@/components/agent-actions";
 import { FactorList } from "@/components/agent-views";
 import { PageHeader, DashboardCard, EmptyState, SectionHeader, SimBadge, StatusBadge } from "@/components/ui";
@@ -43,7 +44,7 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
             <dl className="kv">
               <dt>Contact</dt><dd>{r.contact}</dd>
               <dt>Email</dt><dd>{r.email}</dd>
-              <dt>Phone</dt><dd>{r.phone}</dd>
+              <dt>Phone</dt><dd>{r.phone}{live && whatsappLink(r.phone) && <> · <a className="link" href={whatsappLink(r.phone, whatsappDraftFor(r))!} target="_blank" rel="noopener noreferrer">Open WhatsApp (you press send)</a></>}</dd>
               <dt>Instagram</dt><dd>{r.instagram}</dd>
               <dt>Website</dt><dd>{r.website}</dd>
               <dt>Google Maps</dt><dd><a className="link" href={r.mapsUrl} target="_blank" rel="noopener noreferrer">Open map <ExternalLink size={12} /></a></dd>
@@ -86,6 +87,14 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
             <p className="muted" style={{ fontSize: 12, margin: "10px 0 0" }}>{isUnscored(r) ? `Not scored yet. These details would give ${r.scoring.computedScore}.` : `${r.scoring.earned} of ${r.scoring.maximum} measurable points.`} Missing details earn nothing.</p>
           </DashboardCard>
           )}
+          {live && (
+          <DashboardCard>
+            <SectionHeader title="WhatsApp outreach draft" />
+            <p style={{ margin: "0 0 8px", fontSize: 13, whiteSpace: "pre-wrap" }}>{whatsappDraftFor(r)}</p>
+            <p className="muted" style={{ margin: "0 0 10px", fontSize: 12 }}>Edit it in WhatsApp before sending. The app never sends it: you press send. No wholesale prices go in a first message.</p>
+            {whatsappLink(r.phone, whatsappDraftFor(r)) ? <a className="btn primary" href={whatsappLink(r.phone, whatsappDraftFor(r))!} target="_blank" rel="noopener noreferrer">Open in WhatsApp</a> : <p className="muted" style={{ margin: 0 }}>No usable phone number is recorded, so there is nothing to open. Add one by editing the lead.</p>}
+          </DashboardCard>
+          )}
           {(!live || canQueue) && (
           <DashboardCard tint>
             <SectionHeader title="Recommended follow-up" extra={live ? undefined : <SimBadge />} />
@@ -96,7 +105,7 @@ export default async function RetailerPage({ params }: { params: Promise<{ id: s
           )}
         </div>
         <div className="stack">
-          {live && r.leadId && <LeadWorkspace leadId={r.leadId} initialStage={r.stage} canWrite={!!canEdit} canCorrectHandoff={live && can((await getAuthUser())?.role, "handoff:correct")} />}
+          {live && r.leadId && <LeadWorkspace leadId={r.leadId} initialStage={r.stage} canWrite={!!canEdit} canCorrectHandoff={live && can((await getAuthUser())?.role, "handoff:correct")} owner={(await getDeals()).find((d) => d.retailerId === r.id)?.owner ?? "Unassigned"} members={canEdit ? await getAssignableMembers() : []} />}
           {live && !r.leadId && <DashboardCard><EmptyState title="No lead is linked to this retailer" hint="Tasks, interactions and the stage need a lead." /></DashboardCard>}
           {!live && <>
           <DashboardCard>

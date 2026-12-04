@@ -17,7 +17,7 @@ export const STATUS_TONE: Record<EnquiryStatus, string> = {
 };
 
 export const MESSAGE_STATUS_LABELS: Record<MessageStatus, string> = {
-  received: "Received", draft: "Draft", pending_approval: "Waiting in Approvals", approved: "Approved, not sent", rejected: "Rejected", sent_manually: "Recorded as sent",
+  received: "Received", draft: "Draft", pending_approval: "Waiting in Approvals", approved: "Approved, not sent", rejected: "Rejected", sent_manually: "Recorded as sent", auto_replied: "Answered automatically",
 };
 
 export const STATUS_FILTERS: { id: string; label: string }[] = [{ id: "all", label: "All" }, ...ENQUIRY_STATUSES.map((s) => ({ id: s, label: STATUS_LABELS[s] }))];

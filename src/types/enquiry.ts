@@ -9,8 +9,8 @@ export const ENQUIRY_STATUSES = ["new", "draft_ready", "awaiting_approval", "app
 export type EnquiryStatus = (typeof ENQUIRY_STATUSES)[number];
 
 export type MessageDirection = "inbound" | "outbound";
-/** received: an inbound message. sent_manually: a person recorded that they sent it OUTSIDE this app. The app never sends. */
-export type MessageStatus = "received" | "draft" | "pending_approval" | "approved" | "rejected" | "sent_manually";
+/** received: an inbound message. auto_replied: answered automatically by the routine-reply policy, no approval record (delivery says whether it really reached the customer). sent_manually: a person recorded that they sent it OUTSIDE this app. The app never sends. */
+export type MessageStatus = "received" | "draft" | "pending_approval" | "approved" | "rejected" | "sent_manually" | "auto_replied";
 export type MessageAuthor = "customer" | "human" | "template" | "ai";
 
 export interface EnquiryMessage {
@@ -24,6 +24,10 @@ export interface EnquiryMessage {
   generatedBy: MessageAuthor;
   model: string | null;
   createdAt: string;
+  /** Only for status "auto_replied": what the automatic reply was based on, whether it was really delivered, and which policy wrote it. */
+  autoBasis?: "faq" | "catalogue" | null;
+  delivery?: "simulated" | "delivered" | null;
+  autoPolicyVersion?: string | null;
 }
 
 export interface Enquiry {

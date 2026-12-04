@@ -20,11 +20,11 @@ describe("the three worked examples in the specification", () => {
     expect(r.flags).toContain("ASSORTMENT_NOT_VERIFIED");
     expect(r.flags).toContain("CATEGORY_INFERENCE_ONLY");
   });
-  it("Sharma Gold and Diamond Jewellers: 16+0+15+10+10+8 = 59, high band with the precious-metal flag", () => {
+  it("Sharma Gold and Diamond Jewellers: 8+0+15+10+10+8 = 51 points but LOW band with the precious-metal flag (precious-metal-led jewellers are low priority for Cheri & Co.; the points stay as computed)", () => {
     const r = score(sharma(), { detailsFresh: true });
-    expect(Object.fromEntries(Object.entries(r.criteria).map(([k, c]) => [k, c.points]))).toEqual({ category: 16, assortment: 0, businessModel: 15, geography: 10, activity: 10, contactability: 8 });
-    expect(r.total).toBe(59);
-    expect(r.band).toBe("high");
+    expect(Object.fromEntries(Object.entries(r.criteria).map(([k, c]) => [k, c.points]))).toEqual({ category: 8, assortment: 0, businessModel: 15, geography: 10, activity: 10, contactability: 8 });
+    expect(r.total).toBe(51);
+    expect(r.band).toBe("low");
     expect(r.flags).toContain("POSSIBLE_PRECIOUS_METAL_JEWELLER");
     expect(evalOf(sharma(), { detailsFresh: true }).outcome.status).toBe("needs_review");
   });
@@ -73,7 +73,7 @@ describe("the 77 ceiling and arithmetic invariants (exhaustive grid)", () => {
 
 describe("category fit (30; automation cap 24)", () => {
   it("24 for a relevant type and a fashion signal (V+I)", () => expect(score(anaya()).criteria.category).toMatchObject({ points: 24, grade: "VI", codes: ["CAT_TYPE_AND_NAME_SIGNAL"] }));
-  it("16 for a relevant type alone (I)", () => expect(score(sharma()).criteria.category).toMatchObject({ points: 16, grade: "I", codes: ["CAT_TYPE_ONLY"] }));
+  it("16 for a relevant type alone (I): gift and cosmetics stores", () => expect(score(cityGift()).criteria.category).toMatchObject({ points: 16, grade: "I", codes: ["CAT_TYPE_ONLY"] }));
   it("8 for a fashion signal with a generic store type (I)", () => expect(score(place({ displayName: "Fancy Corner", types: ["store"] })).criteria.category).toMatchObject({ points: 8, codes: ["CAT_NAME_SIGNAL_GENERIC_STORE"] }));
   it("0 for a signal word on a non-retail type (a fashion-named cafe earns nothing)", () => expect(score(place({ displayName: "Fashion Cafe", types: ["restaurant"] })).criteria.category).toMatchObject({ points: 0, grade: "V", codes: ["CAT_NOT_INDICATED"] }));
   it("0 and unknown when there is no type data", () => expect(score(place({ displayName: "Fashion Corner" })).criteria.category).toMatchObject({ points: 0, grade: "U", codes: ["CAT_NO_DATA"] }));
@@ -414,5 +414,73 @@ describe("class G and class P stay apart", () => {
     expect(() => acceptsHumanContactOnly(anaya())).not.toThrow();
     const ok = humanEnteredContact({ businessName: "Test Shop", sourceType: "referral", sourceReference: "referral 12 Nov", attestedBy: "u1", attested: true });
     expect(acceptsHumanContactOnly(ok)).toBe("referral");
+  });
+});
+
+
+/** The 2026-12 correction: Cheri & Co. prioritises imitation and fashion jewellery and jewellery-and-accessories retailers. Google's "jewellery store" label is not a penalty;
+ *  precious-metal-led businesses and clothing boutiques without accessories are lower priority. Same architecture: same criteria, caps and bands. */
+describe("priority by business type (rubric-2026-12-a)", () => {
+  const indore = comps({ street: true, city: "Indore", state: "Madhya Pradesh" });
+  const bhopal = comps({ street: true, city: "Bhopal", state: "Madhya Pradesh" });
+  const shop = (displayName: string, types: string[], over: Partial<Parameters<typeof place>[0]> = {}) =>
+    place({ displayName, types: [...types, "store"], primaryType: types[0], businessStatus: "OPERATIONAL", userRatingCount: 40, rating: 4.3, nationalPhoneNumber: "0731 1111111", websiteUri: "https://t.example", formattedAddress: "Test Road, Indore, Madhya Pradesh", addressComponents: indore, ...over });
+  const total = (p: ReturnType<typeof place>) => score(p, { detailsFresh: true });
+  const cat = (p: ReturnType<typeof place>) => total(p).criteria.category;
+
+  it("imitation jewellery, fashion jewellery and jewellery-and-accessories retailers are high priority", () => {
+    for (const [name, types] of [["Nira Imitation Jewellery", ["jewelry_store"]], ["Meera Fashion Jewellery", ["jewelry_store"]], ["Ladies Accessories Point", ["clothing_store"]], ["Rose Jewellery and Accessories Boutique", ["clothing_store"]]] as const) {
+      const r = total(shop(name, [...types]));
+      expect(r.band, name).toBe("high");
+      expect(r.criteria.category.points, name).toBe(24);
+      expect(r.criteria.assortment.points, name).toBe(8);
+    }
+  });
+  it("a jewellery store with no precious-metal wording is on-category: Google's label is not a penalty", () => {
+    const r = total(shop("Aarav Collections", ["jewelry_store"]));
+    expect(r.criteria.category).toMatchObject({ points: 24, codes: ["CAT_JEWELLERY_TYPE"] });
+    expect(r.criteria.assortment).toMatchObject({ points: 4, codes: ["ASSORT_JEWELLERY_TYPE"] });
+    expect(r.band).toBe("high");
+    expect(r.flags).not.toContain("POSSIBLE_PRECIOUS_METAL_JEWELLER");
+  });
+  it("precious-metal-led jewellers are lower priority, flagged, and no assortment is assumed", () => {
+    for (const name of ["Sharma Gold and Diamond Jewellers", "Verma Jewellers", "Hallmarked Sona House"]) {
+      const r = total(shop(name, ["jewelry_store"]));
+      expect(r.criteria.category, name).toMatchObject({ points: 8, codes: ["CAT_PRECIOUS_METAL_LEANING"] });
+      expect(r.criteria.assortment.points, name).toBe(0);
+      expect(r.flags, name).toContain("POSSIBLE_PRECIOUS_METAL_JEWELLER");
+    }
+  });
+  it("gold wording does not demote a business that also says fashion, imitation or artificial", () => {
+    for (const name of ["Gold Plated Fashion Jewellery", "Imitation Gold Jewellers", "Artificial Gold Ornaments"]) expect(cat(shop(name, ["jewelry_store"])).points, name).toBe(24);
+  });
+  it("a clothing boutique with no jewellery or accessories wording is lower priority", () => {
+    for (const name of ["Bhopal Boutique", "Style Studio Boutique", "Zari Ethnic Wear"]) {
+      const r = total(shop(name, ["clothing_store"], { formattedAddress: "Test Road, Bhopal, Madhya Pradesh", addressComponents: bhopal }));
+      expect(r.criteria.category, name).toMatchObject({ points: 8, codes: ["CAT_CLOTHING_ONLY"] });
+      expect(r.criteria.assortment.points, name).toBe(0);
+    }
+  });
+  it("the Bhopal clothing boutique ranks below the Indore jewellery retailer, in score and in band", () => {
+    const boutique = total(shop("Bhopal Boutique", ["clothing_store"], { formattedAddress: "Test Road, Bhopal, Madhya Pradesh", addressComponents: bhopal }));
+    const jeweller = total(shop("Aarav Jewels", ["jewelry_store"]));
+    const plain = total(shop("Aarav Collections", ["jewelry_store"]));
+    expect(plain.total).toBeGreaterThan(boutique.total);
+    expect(jeweller.total).toBeGreaterThan(boutique.total);
+    expect(jeweller.band).toBe("high");
+    expect(boutique.band).not.toBe("high");
+    // Before the correction these two came out the other way round (60 and 48 in the local test data).
+  });
+  it("gift and cosmetics stores keep their category score; they are target categories", () => {
+    expect(cat(shop("Glow Cosmetics Corner", ["cosmetics_store"])).points).toBe(16);
+    expect(cat(shop("Giftsy Gift Shop", ["gift_shop"])).points).toBe(16);
+  });
+  it("a precious-metal word elsewhere in a clothing store's name does not make it a jeweller", () => {
+    expect(cat(shop("Gold Leaf Boutique", ["clothing_store"])).codes).toEqual(["CAT_CLOTHING_ONLY"]);
+  });
+  it("the ceiling and the config checks still hold, and the config version records the change", () => {
+    expect(DEFAULT_SCORING_CONFIG.version).toBe("rubric-2026-12-a");
+    expect(validateScoringConfig(DEFAULT_SCORING_CONFIG)).toEqual([]);
+    expect(total(shop("Meera Fashion Jewellery", ["jewelry_store"])).total).toBeLessThanOrEqual(77);
   });
 });

@@ -133,6 +133,30 @@ const dayOf = (iso: string) => String(iso ?? "").slice(0, 10);
 const orderKey = (o: { customerId: string | null; retailerId: string | null; channel: string; total: number; orderedAt: string }) =>
   `order:${o.customerId ?? "-"}|${o.retailerId ?? "-"}|${o.channel}|${Number(o.total).toFixed(2)}|${dayOf(o.orderedAt)}`;
 
+/** The duplicate keys of what the organisation already has, each mapped to a plain-words description of the record that owns it. */
+export function existingKeys(resource: ImportResource, ctx: ImportContext): Map<string, string> {
+  const taken = new Map<string, string>();
+  if (resource === "customers") for (const c of ctx.customers) for (const k of customerKeys(c)) taken.set(k, "an existing customer");
+  if (resource === "retailers") for (const r of ctx.retailers) for (const k of retailerKeys(r)) taken.set(k, "an existing retailer");
+  if (resource === "tasks") for (const t of ctx.tasks) taken.set(taskKey(t.title), "an open task");
+  if (resource === "orders") for (const o of ctx.orders) taken.set(orderKey(o), "an existing order");
+  return taken;
+}
+
+/** The duplicate keys of one parsed row (the same keys the analysis uses). */
+export function keysOfParsed(p: ParsedInput): string[] {
+  return p.resource === "customers" ? customerKeys({ name: p.input.name, email: p.input.email ?? "", phone: p.input.phone ?? "", instagram: p.input.instagram ?? "", city: p.input.city ?? "" })
+    : p.resource === "retailers" ? retailerKeys({ business: p.input.business, location: p.input.location ?? "", email: p.input.email ?? "", phone: p.input.phone ?? "" })
+    : p.resource === "tasks" ? [taskKey(p.input.title)]
+    : p.input.orderedAt ? [orderKey({ customerId: p.input.customerId, retailerId: p.input.retailerId, channel: p.input.channel, total: p.input.total, orderedAt: p.input.orderedAt })] : [];
+}
+
+/** The first existing record this row would duplicate, as a plain-words description, or null. A row with no keys (an order with no date) is never a duplicate. */
+export function findExistingDuplicate(p: ParsedInput, taken: Map<string, string>): string | null {
+  const hit = keysOfParsed(p).find((k) => taken.has(k));
+  return hit ? taken.get(hit) ?? null : null;
+}
+
 /* ------------------------------------------------------------------ per-row checks */
 
 type Cells = Record<string, string>;
@@ -249,11 +273,7 @@ export function analyseImport(resource: ImportResource, text: string, ctx: Impor
   if (body.length > MAX_IMPORT_ROWS) return empty([`This file has ${body.length} rows. The limit is ${MAX_IMPORT_ROWS} per import; split it into smaller files.`], warnings);
 
   // keys of what already exists, then of valid rows seen earlier in this file
-  const taken = new Map<string, string>();
-  if (resource === "customers") for (const c of ctx.customers) for (const k of customerKeys(c)) taken.set(k, "an existing customer");
-  if (resource === "retailers") for (const r of ctx.retailers) for (const k of retailerKeys(r)) taken.set(k, "an existing retailer");
-  if (resource === "tasks") for (const t of ctx.tasks) taken.set(taskKey(t.title), "an open task");
-  if (resource === "orders") for (const o of ctx.orders) taken.set(orderKey(o), "an existing order");
+  const taken = existingKeys(resource, ctx);
 
   const rows: ImportRowReport[] = [];
   const valid: Analysis["valid"] = [];
@@ -267,10 +287,7 @@ export function analyseImport(resource: ImportResource, text: string, ctx: Impor
     if (result.errors.length || !result.parsed) { rows.push({ line, label, status: "invalid", errors: result.errors }); continue; }
 
     const p = result.parsed;
-    const keys = p.resource === "customers" ? customerKeys({ name: p.input.name, email: p.input.email ?? "", phone: p.input.phone ?? "", instagram: p.input.instagram ?? "", city: p.input.city ?? "" })
-      : p.resource === "retailers" ? retailerKeys({ business: p.input.business, location: p.input.location ?? "", email: p.input.email ?? "", phone: p.input.phone ?? "" })
-      : p.resource === "tasks" ? [taskKey(p.input.title)]
-      : p.input.orderedAt ? [orderKey({ customerId: p.input.customerId, retailerId: p.input.retailerId, channel: p.input.channel, total: p.input.total, orderedAt: p.input.orderedAt })] : [];
+    const keys = keysOfParsed(p);
     const hit = keys.find((k) => taken.has(k));
     if (hit) {
       rows.push({ line, label, status: "duplicate", errors: [], note: `Skipped: matches ${taken.get(hit)}.` });
@@ -282,4 +299,51 @@ export function analyseImport(resource: ImportResource, text: string, ctx: Impor
   }
   const count = (s: ImportRowReport["status"]) => rows.filter((r) => r.status === s).length;
   return { valid, report: { resource, headerErrors: [], warnings, rows, counts: { total: rows.length, valid: count("valid"), invalid: count("invalid"), duplicate: count("duplicate") } } };
+}
+
+/* ------------------------------------------------------------------ outcome of a committed import */
+
+export interface ImportRowRef { line: number; label: string }
+export interface ImportFailure extends ImportRowRef { error: string }
+export interface ImportSkip extends ImportRowRef { reason: string }
+
+/** Every row of the file ends in exactly one of these: created, duplicate (found in the preview or at save time), invalid, failed, or not attempted. */
+export interface ImportSummary {
+  total: number;
+  created: number;
+  /** Already existed: found when the file was checked, found again just before saving, or refused by the database at save time. */
+  duplicates: number;
+  invalid: number;
+  /** Tried and refused or errored. The row is not saved. */
+  failed: number;
+  /** Valid rows that were never tried because the import stopped early. They are not saved. */
+  notAttempted: number;
+  status: "complete" | "partial" | "nothing_saved";
+  /** Why the import stopped early, or null when every ready row was tried. */
+  stoppedReason: string | null;
+  /** One accurate sentence for the person who ran the import. */
+  message: string;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Counts and one honest sentence. Pure. `report` is the analysis the import ran on; the other lists are what happened while saving. */
+export function summariseImport(
+  report: ImportReport,
+  r: { created: number; failed: ImportFailure[]; skipped: ImportSkip[]; notAttempted: ImportRowRef[]; stoppedReason: string | null },
+): ImportSummary {
+  const duplicates = report.counts.duplicate + r.skipped.length;
+  const { invalid } = report.counts;
+  const failed = r.failed.length, notAttempted = r.notAttempted.length;
+  const status: ImportSummary["status"] = r.created === 0 ? "nothing_saved" : failed || notAttempted ? "partial" : "complete";
+  const parts = [`Imported ${r.created} of ${plural(report.counts.total, "row")}.`];
+  const others: string[] = [];
+  if (duplicates) others.push(`${plural(duplicates, "duplicate")} skipped`);
+  if (invalid) others.push(`${plural(invalid, "row")} with problems skipped`);
+  if (failed) others.push(`${plural(failed, "row")} could not be saved`);
+  if (notAttempted) others.push(`${plural(notAttempted, "row")} not tried because the import stopped early`);
+  if (others.length) parts.push(`${others.join(", ")}.`);
+  if (r.stoppedReason) parts.push(`${r.stoppedReason}`);
+  if (notAttempted || failed) parts.push("Rows that were not saved are listed below. Fix them and import the file again: rows that were saved will be skipped as duplicates.");
+  return { total: report.counts.total, created: r.created, duplicates, invalid, failed, notAttempted, status, stoppedReason: r.stoppedReason, message: parts.join(" ") };
 }

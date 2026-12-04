@@ -209,6 +209,7 @@ function ReplyPanel(p: {
           {canWrite && actions.markSent && <button className="btn" disabled={busy === "sent"} onClick={p.onMarkSent}>{busy === "sent" ? "Saving…" : "I sent this reply outside the app"}</button>}
         </div>
       )}
+      {reply?.status === "auto_replied" && <p style={{ margin: "8px 0 0", fontSize: 13 }}>Answered automatically by the routine-reply policy ({reply.autoBasis === "faq" ? "approved FAQ" : "catalogue"}). {reply.delivery === "simulated" ? "Simulated: this was not sent through Instagram." : "Delivered through Instagram."} No approval was needed.</p>}
       {reply?.status === "sent_manually" && <p style={{ margin: "8px 0 0", fontSize: 13 }}>A person recorded that they sent this reply outside the app.</p>}
       {reply?.status === "rejected" && <p style={{ margin: "8px 0 0", fontSize: 13, color: "var(--danger)" }}>An approver rejected this reply. Edit it, or draft a new one.</p>}
       {canWrite && offer !== "none" && (
