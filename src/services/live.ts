@@ -82,17 +82,19 @@ export async function liveApprovals(): Promise<Approval[]> {
 
 export type LiveDecision =
   | { ok: true; approval: Approval }
-  | { ok: false; reason: "not_found" | "not_pending" | "prohibited_claims"; detail?: string[] };
+  | { ok: false; reason: "not_found" | "not_pending" | "prohibited_claims" | "not_editable"; detail?: string[] };
 
-/** The database function does the permission check, the state check and the audit row in one step, and records the
- *  real signed-in user as the actor. The claim guard still runs here before an approval. */
+/** The database function does the permission check, the state check, the claim check and the audit row in one step, records the
+ *  real signed-in user as the actor, and moves a linked post to approved/rejected in the same transaction. The claim check below
+ *  is only an early answer with details; the database repeats it and cannot be bypassed. It passes NO approved claims, exactly
+ *  like the database: a list stored in the approval's metadata is written by users and is not trusted. */
 export async function liveDecideApproval(id: string, action: "approve" | "reject" | "edit", note?: string, edits?: { title?: string; preview?: string }): Promise<LiveDecision> {
   const { supabase, orgId } = await ctx();
   if (action === "approve") {
-    const { data } = await supabase.from("approvals").select("preview, meta").eq("org_id", orgId).eq("id", id).maybeSingle();
-    const row = data as { preview: string; meta: { kind?: string; allowedClaims?: string[] } | null } | null;
-    if (row?.meta?.kind === "content_draft") {
-      const violations = findProhibitedClaims(row.preview, row.meta.allowedClaims ?? []);
+    const { data } = await supabase.from("approvals").select("title, preview, meta, type, generated_by").eq("org_id", orgId).eq("id", id).maybeSingle();
+    const row = data as { title: string; preview: string; type: string; generated_by: string; meta: { kind?: string } | null } | null;
+    if (row) { // every approval is scanned, like the database does: the type is chosen by whoever created the approval
+      const violations = findProhibitedClaims(`${row.title}\n${row.preview}`, []);
       if (violations.length) return { ok: false, reason: "prohibited_claims", detail: violations.map((v) => `${v.label}: "${v.match}"`) };
     }
   }
@@ -100,12 +102,17 @@ export async function liveDecideApproval(id: string, action: "approve" | "reject
   if (error) {
     if (/not found/i.test(error.message)) return { ok: false, reason: "not_found" };
     if (/already decided/i.test(error.message)) return { ok: false, reason: "not_pending" };
+    if (/cannot be edited/i.test(error.message)) return { ok: false, reason: "not_editable" };
+    if (/prohibited claims/i.test(error.message)) return { ok: false, reason: "prohibited_claims", detail: claimDetail(error.message) };
     fail(error);
   }
   const approval = toApproval(data as ApprovalRow);
   await liveLog({ agent: approval.generatedBy, action: `${action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Edited"}: ${approval.title}` });
   return { ok: true, approval };
 }
+
+/** The database reports claim violations as `prohibited claims: label: "text" | label: "text"`. */
+const claimDetail = (message: string) => message.replace(/^.*?prohibited claims:\s*/i, "").split(" | ").filter(Boolean);
 
 export async function liveAudit(): Promise<AuditEntry[]> {
   const { supabase, orgId } = await ctx();

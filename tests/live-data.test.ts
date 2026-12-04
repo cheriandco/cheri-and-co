@@ -184,6 +184,65 @@ describe("live approval decisions", () => {
     expect(res).toMatchObject({ ok: false, reason: "prohibited_claims" });
     expect(h.rpcCalls).toEqual([]);
   });
+  it("a list of allowed claims stored in the approval's metadata is ignored (users can write it), so it unlocks nothing", async () => {
+    h.tables.approvals = [{ id: "a9", org_id: ORG, title: "Post", type: "Content", generated_by: "content", status: "pending",
+      preview: "Waterproof and anti-tarnish", meta: { kind: "content_draft", allowedClaims: ["waterproof", "anti-tarnish"] }, created_at: new Date().toISOString() }];
+    expect(await decideApproval("a9", "approve", "x")).toMatchObject({ ok: false, reason: "prohibited_claims" });
+    expect(h.rpcCalls).toEqual([]);
+  });
+  it("a content approval is checked even when its metadata does not say so (type or generator is enough)", async () => {
+    h.tables.approvals = [{ id: "a9", org_id: ORG, title: "Post", type: "Content", generated_by: "content", status: "pending", preview: "Only ₹499", meta: null, created_at: new Date().toISOString() }];
+    expect(await decideApproval("a9", "approve", "x")).toMatchObject({ ok: false, reason: "prohibited_claims" });
+  });
+  it("a refusal from the database (a direct or racing call) is reported as prohibited claims with its details, not as a crash", async () => {
+    h.rpcResult = { data: null, error: { code: "23514", message: 'prohibited claims: price: "₹499" | discount or offer: "sale"' } };
+    expect(await decideApproval("a1", "approve", "x")).toEqual({ ok: false, reason: "prohibited_claims", detail: ['price: "₹499"', 'discount or offer: "sale"'] });
+  });
+  it("F4: editing the approval of a post is refused by the database and reported as a conflict with a plain message, not as a crash", async () => {
+    h.rpcResult = { data: null, error: { code: "P0001", message: "a content approval cannot be edited; reject it and change the post instead" } };
+    expect(await decideApproval("a1", "edit", "x", undefined, { preview: "new text" })).toEqual({ ok: false, reason: "not_editable" });
+    const res = await (await import("@/app/api/approvals/[id]/[action]/route")).POST(
+      new Request("https://app.test/api/approvals/a1/edit", { method: "POST", headers: { "content-type": "application/json", origin: "https://app.test" }, body: JSON.stringify({ preview: "new text" }) }),
+      { params: Promise.resolve({ id: "a1", action: "edit" }) });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/cannot be edited/);
+  });
+  it("F6: the approval's title is scanned by the early check as well", async () => {
+    h.tables.approvals = [{ id: "a9", org_id: ORG, title: "Real gold sale", type: "Content", generated_by: "content", status: "pending", preview: "Caption: a calm look", meta: null, created_at: new Date().toISOString() }];
+    expect(await decideApproval("a9", "approve", "x")).toMatchObject({ ok: false, reason: "prohibited_claims" });
+    expect(h.rpcCalls).toEqual([]);
+  });
+  it("F1: a look-alike spelling is caught by the early check too (no-break space in a price, zero-width character in a claim)", async () => {
+    const nbsp = String.fromCodePoint(0xa0);
+    const zwsp = String.fromCodePoint(0x200b);
+    for (const preview of [`Only ₹${nbsp}499`, `water${zwsp}proof`]) {
+      h.tables.approvals = [{ id: "a9", org_id: ORG, title: "Post", type: "Content", generated_by: "content", status: "pending", preview, meta: null, created_at: new Date().toISOString() }];
+      expect(await decideApproval("a9", "approve", "x"), preview).toMatchObject({ ok: false, reason: "prohibited_claims" });
+    }
+  });
+  it("F2: approvals of any type are scanned by the early check; a clean one passes", async () => {
+    h.tables.approvals = [{ id: "a1", org_id: ORG, title: "Reply", type: "Instagram reply", generated_by: "b2c", status: "pending", preview: "It is ₹499, 50% off", meta: null, created_at: new Date().toISOString() }];
+    expect(await decideApproval("a1", "approve", "x")).toMatchObject({ ok: false, reason: "prohibited_claims" });
+    h.rpcResult = { data: { id: "a1", title: "Reply", type: "Instagram reply", generated_by: "b2c", status: "approved", preview: "Thanks for your message", meta: null, created_at: new Date().toISOString() }, error: null };
+    h.tables.approvals = [{ id: "a1", org_id: ORG, title: "Reply", type: "Instagram reply", generated_by: "b2c", status: "pending", preview: "Thanks for your message", meta: null, created_at: new Date().toISOString() }];
+    expect(await decideApproval("a1", "approve", "x")).toMatchObject({ ok: true });
+  });
+});
+
+const decideRoute = async (id: string, action: string, body?: unknown) => (await import("@/app/api/approvals/[id]/[action]/route")).POST(
+  new Request(`https://app.test/api/approvals/${id}/${action}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://app.test" }, body: JSON.stringify(body ?? {}) }),
+  { params: Promise.resolve({ id, action }) });
+
+describe("a database refusal on an approval decision is a 403, not a 500", () => {
+  it("deciding an approval", async () => {
+    h.rpcResult = { data: null, error: { code: "42501", message: "not authorized to decide approvals" } };
+    expect((await decideRoute("a1", "approve")).status).toBe(403);
+    expect((await decideRoute("a1", "reject")).status).toBe(403);
+  });
+  it("an unrelated database failure is still an error, not disguised as a refusal", async () => {
+    h.rpcResult = { data: null, error: { code: "XX000", message: "internal failure" } };
+    await expect(decideRoute("a1", "reject")).rejects.toThrow(/Database request failed/);
+  });
 });
 
 describe("mapping helpers", () => {

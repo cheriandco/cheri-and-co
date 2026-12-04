@@ -12,6 +12,13 @@ export class AuthError extends Error {
   }
 }
 
+/** Turns an error thrown by the data layer into the right HTTP response: 401/403 when the session or Row Level Security refused.
+ *  Anything else is rethrown so it is not hidden. */
+export function errorResponse(e: unknown): NextResponse {
+  if (e instanceof AuthError) return NextResponse.json({ error: e.message }, { status: e.status, headers: NO_STORE });
+  throw e;
+}
+
 /** Throws AuthError unless the caller is signed in, holds the permission, and belongs to an organisation. */
 export async function requireAccess(permission: Permission): Promise<AuthUser> {
   const user = await getAuthUser();

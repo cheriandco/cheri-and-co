@@ -1,6 +1,7 @@
 # Supabase foundation: setup and security
 
-Status: **built and tested locally; not applied to the client's Supabase project.** No Supabase credentials for
+Status: **built and tested locally; not applied to the client's Supabase project.** A second migration, `supabase/migrations/20261104000000_security_hardening.sql`
+(database-side claims guard, approval metadata guard, locked content items; see `docs/SECURITY_HARDENING_REPORT.md`), is also unapplied. No Supabase credentials for
 project `ciodkacwdbktuimriuss` were available, so nothing here has run against the hosted service. The SQL was
 executed and tested in an in-process Postgres (`tests/rls.test.ts`); the sign-in code was tested with a fake client.
 

@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BarChart3, Bell, Building2, CheckCircle2, ChevronDown, ClipboardList, Gem, LayoutDashboard,
-  LogOut, Megaphone, Menu, MessageCircleHeart, Search, Settings, ShoppingBag, Store, Users, UsersRound, X,
+  LogOut, Menu, MessageCircleHeart, Search, Settings, Store, Users, UsersRound, X,
 } from "lucide-react";
 import { signOutAction } from "@/app/login/actions";
 import { Avatar } from "./ui";
@@ -17,8 +17,6 @@ const NAV = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     { href: "/b2c", label: "B2C Sales", icon: MessageCircleHeart },
     { href: "/b2b", label: "B2B Leads", icon: Building2 },
-    { href: "/amazon", label: "Amazon Intelligence", icon: ShoppingBag },
-    { href: "/content", label: "Content & Marketing", icon: Megaphone },
     { href: "/crm", label: "CRM & Sales Ops", icon: UsersRound },
     { href: "/approvals", label: "Approvals", icon: CheckCircle2, badge: true },
   ],
